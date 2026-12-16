@@ -1,7 +1,7 @@
 import argparse
 from datetime import date, timedelta
 
-from project_state_v2 import (
+from project_state import (
     fail_run,
     finish_run,
     mark_processed,
