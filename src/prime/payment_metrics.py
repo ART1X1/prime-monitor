@@ -1,5 +1,7 @@
 """Показатели оплат за день или неделю."""
 
+from .metrics import average_active_base
+
 
 def average_payment(days):
     """Средняя сумма успешного платежа в рублях."""
@@ -43,3 +45,24 @@ def failure_rate(days):
         return None
 
     return total_failed / total_attempts
+
+
+def payments_per_subscription(days):
+    """Число успешных платежей за период на одну активную подписку."""
+    total_successful = 0
+
+    for day in days:
+        successful = day.get("successful")
+        active = day.get("active_end")
+        if successful is None or active is None:
+            return None
+        if successful < 0 or active < 0:
+            return None
+
+        total_successful += successful
+
+    average_base = average_active_base(days)
+    if average_base is None or average_base == 0:
+        return None
+
+    return total_successful / average_base
