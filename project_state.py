@@ -1,3 +1,4 @@
+from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 import sqlite3
@@ -14,7 +15,7 @@ def connect():
 
 
 def init_db():
-    with connect() as conn:
+    with closing(connect()) as conn, conn:
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS processed_days (
@@ -44,7 +45,7 @@ def utc_now():
 
 def start_run(mode, report_date=None):
     init_db()
-    with connect() as conn:
+    with closing(connect()) as conn, conn:
         cursor = conn.execute(
             """
             INSERT INTO runs (mode, report_date, started_at, status)
@@ -61,7 +62,7 @@ def start_run(mode, report_date=None):
 
 
 def finish_run(run_id):
-    with connect() as conn:
+    with closing(connect()) as conn, conn:
         conn.execute(
             """
             UPDATE runs
@@ -73,7 +74,7 @@ def finish_run(run_id):
 
 
 def fail_run(run_id, error):
-    with connect() as conn:
+    with closing(connect()) as conn, conn:
         conn.execute(
             """
             UPDATE runs
@@ -86,7 +87,7 @@ def fail_run(run_id, error):
 
 def mark_processed(report_date):
     init_db()
-    with connect() as conn:
+    with closing(connect()) as conn, conn:
         conn.execute(
             """
             INSERT INTO processed_days (report_date, processed_at)
@@ -100,7 +101,7 @@ def mark_processed(report_date):
 
 def is_processed(report_date):
     init_db()
-    with connect() as conn:
+    with closing(connect()) as conn, conn:
         row = conn.execute(
             """
             SELECT 1
@@ -114,7 +115,7 @@ def is_processed(report_date):
 
 def next_unprocessed_date(start_date, end_date):
     init_db()
-    with connect() as conn:
+    with closing(connect()) as conn, conn:
         rows = conn.execute(
             """
             SELECT report_date
@@ -138,7 +139,7 @@ def next_unprocessed_date(start_date, end_date):
 
 def recent_runs(limit=20):
     init_db()
-    with connect() as conn:
+    with closing(connect()) as conn, conn:
         rows = conn.execute(
             """
             SELECT
