@@ -4,9 +4,12 @@ from datetime import date, timedelta
 
 from .config import load_settings
 from .project_state import (
+    ReplayBusyError,
     fail_run,
     finish_run,
-    mark_processed,
+    complete_replay,
+    recover_interrupted_replays,
+    replay_lock,
     next_unprocessed_date,
     start_run,
 )
@@ -59,26 +62,28 @@ def run_report(report_date, period):
 def run_replay(start_date, end_date):
     if start_date > end_date:
         raise ValueError("Дата начала не может быть позже даты окончания")
-    report_date = next_unprocessed_date(start_date, end_date)
+    with replay_lock():
+        interrupted = recover_interrupted_replays()
+        if interrupted:
+            logger.warning("Recovered %s interrupted replay run(s)", interrupted)
 
-    if report_date is None:
-        logger.info("Replay complete: no unprocessed dates in %s..%s", start_date, end_date)
-        print("Все даты в заданном диапазоне уже обработаны.")
-        return None
+        report_date = next_unprocessed_date(start_date, end_date)
+        if report_date is None:
+            logger.info("Replay complete: no unprocessed dates in %s..%s", start_date, end_date)
+            print("Все даты в заданном диапазоне уже обработаны.")
+            return None
 
-    run_id = start_run("replay", report_date)
+        run_id = start_run("replay", report_date)
+        try:
+            process_date(report_date, "day")
+            complete_replay(run_id, report_date)
+        except Exception as exc:
+            fail_run(run_id, exc)
+            logger.exception("Run %s failed", run_id)
+            raise
 
-    try:
-        process_date(report_date, "day")
-        mark_processed(report_date)
-        finish_run(run_id)
         logger.info("Run %s completed", run_id)
         return report_date
-
-    except Exception as exc:
-        fail_run(run_id, exc)
-        logger.exception("Run %s failed", run_id)
-        raise
 
 
 def run_backfill(start_date, end_date, period):
@@ -183,7 +188,11 @@ def main():
         return
 
     if args.command == "replay":
-        run_replay(args.start, args.end)
+        try:
+            run_replay(args.start, args.end)
+        except ReplayBusyError as exc:
+            logger.error("%s", exc)
+            parser.exit(1, f"{exc}\n")
         return
 
     if args.command == "backfill":
