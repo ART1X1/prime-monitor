@@ -2,8 +2,8 @@ from contextlib import closing
 
 import streamlit as st
 
-from project_state import connect, init_db, recent_runs
-from project_cli import DEFAULT_REPLAY_START, DEFAULT_REPLAY_END
+from prime.project_state import connect, init_db, recent_runs
+from prime.project_cli import DEFAULT_REPLAY_START, DEFAULT_REPLAY_END
 
 
 def load_summary(start, end):

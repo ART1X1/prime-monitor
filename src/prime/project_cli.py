@@ -1,17 +1,18 @@
 import argparse
+import logging
 from datetime import date, timedelta
 
-from project_state import (
+from .project_state import (
     fail_run,
     finish_run,
     mark_processed,
     next_unprocessed_date,
     start_run,
 )
-from report_periods import get_report_periods
-from project_logging import setup_logging
+from .report_periods import get_report_periods
+from .project_logging import setup_logging
 
-logger = setup_logging()
+logger = logging.getLogger("prime_monitor")
 
 
 DEFAULT_REPLAY_START = date(2025, 1, 7)
@@ -169,6 +170,7 @@ def build_parser():
 
 
 def main():
+    setup_logging()
     parser = build_parser()
     args = parser.parse_args()
 
@@ -189,5 +191,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()            
-            
+    main()

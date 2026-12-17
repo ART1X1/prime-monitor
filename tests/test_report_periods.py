@@ -1,7 +1,7 @@
 import unittest
 from datetime import date
 
-from report_periods import get_report_periods
+from prime.report_periods import get_report_periods
 
 
 class TestReportPeriods(unittest.TestCase):

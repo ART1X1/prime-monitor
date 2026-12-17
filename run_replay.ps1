@@ -10,7 +10,7 @@ try {
     if (-not (Test-Path $python)) {
         throw 'Virtual environment not found. Run uv sync first.'
     }
-    & $python project_cli.py replay --start $Start --end $End
+    & $python -m prime.project_cli replay --start $Start --end $End
     if ($LASTEXITCODE -ne 0) {
         exit $LASTEXITCODE
     }

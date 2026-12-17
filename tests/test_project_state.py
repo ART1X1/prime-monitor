@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-import project_state as state
+from prime import project_state as state
 
 
 class TestProjectState(unittest.TestCase):
