@@ -3,7 +3,7 @@ from contextlib import closing
 import streamlit as st
 
 from prime.project_state import connect, init_db, recent_runs
-from prime.project_cli import DEFAULT_REPLAY_START, DEFAULT_REPLAY_END
+from prime.config import load_settings
 
 
 def load_summary(start, end):
@@ -23,8 +23,13 @@ def main():
     st.set_page_config(page_title="ПРАЙМ | Мониторинг", layout="wide")
     st.title("Мониторинг ПРАЙМ")
     st.caption("Состояние обработки данных и история запусков")
-    start = st.sidebar.date_input("Начало replay", DEFAULT_REPLAY_START)
-    end = st.sidebar.date_input("Конец replay", DEFAULT_REPLAY_END)
+    try:
+        settings = load_settings()
+    except ValueError as exc:
+        st.error(str(exc))
+        return
+    start = st.sidebar.date_input("Начало replay", settings.replay_start)
+    end = st.sidebar.date_input("Конец replay", settings.replay_end)
     if start > end:
         st.error("Дата начала не может быть позже даты окончания")
         return

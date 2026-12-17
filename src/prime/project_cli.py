@@ -2,6 +2,7 @@ import argparse
 import logging
 from datetime import date, timedelta
 
+from .config import load_settings
 from .project_state import (
     fail_run,
     finish_run,
@@ -13,10 +14,6 @@ from .report_periods import get_report_periods
 from .project_logging import setup_logging
 
 logger = logging.getLogger("prime_monitor")
-
-
-DEFAULT_REPLAY_START = date(2025, 1, 7)
-DEFAULT_REPLAY_END = date(2026, 8, 31)
 
 
 def parse_date(value):
@@ -65,6 +62,7 @@ def run_replay(start_date, end_date):
     report_date = next_unprocessed_date(start_date, end_date)
 
     if report_date is None:
+        logger.info("Replay complete: no unprocessed dates in %s..%s", start_date, end_date)
         print("Все даты в заданном диапазоне уже обработаны.")
         return None
 
@@ -105,11 +103,17 @@ def run_backfill(start_date, end_date, period):
         current_date += timedelta(days=1)
 
 
-def build_parser():
+def build_parser(settings=None):
     parser = argparse.ArgumentParser(
         prog="prime",
         description="Система мониторинга ПРАЙМ",
     )
+
+    if settings is None:
+        try:
+            settings = load_settings()
+        except ValueError as exc:
+            parser.error(str(exc))
 
     subparsers = parser.add_subparsers(
         dest="command",
@@ -138,12 +142,12 @@ def build_parser():
     replay_parser.add_argument(
         "--start",
         type=parse_date,
-        default=DEFAULT_REPLAY_START,
+        default=settings.replay_start,
     )
     replay_parser.add_argument(
         "--end",
         type=parse_date,
-        default=DEFAULT_REPLAY_END,
+        default=settings.replay_end,
     )
 
     backfill_parser = subparsers.add_parser(
@@ -170,9 +174,9 @@ def build_parser():
 
 
 def main():
-    setup_logging()
     parser = build_parser()
     args = parser.parse_args()
+    setup_logging()
 
     if args.command == "report":
         run_report(args.date, args.period)

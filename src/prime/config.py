@@ -1,31 +1,119 @@
-"""Подключение к учебной базе ПРАЙМ.
+"""Настройки мониторинга и подключение к учебной базе ПРАЙМ."""
 
-Строка подключения живёт в файле .env, а не в коде. Причина простая:
-ноутбук вы покажете преподавателю, выложите на GitHub, отправите
-однокурснику — и пароль поедет вместе с ним. Файл .env закрыт
-в .gitignore и не уедет никуда.
-"""
+from __future__ import annotations
 
+import math
 import os
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+from typing import TYPE_CHECKING
 
-from dotenv import find_dotenv, load_dotenv
-from sqlalchemy import Engine, create_engine
+from dotenv import dotenv_values, find_dotenv
+
+if TYPE_CHECKING:
+    from sqlalchemy import Engine
+
+
+DEFAULT_REPLAY_START = date(2025, 1, 7)
+DEFAULT_REPLAY_END = date(2026, 8, 31)
+
+
+@dataclass(frozen=True)
+class Settings:
+    dsn: str | None = field(default=None, repr=False)
+    db_schema: str | None = None
+    state_db: Path = Path("data/monitoring.sqlite")
+    log_path: Path = Path("logs/prime-monitor.log")
+    log_level: str = "INFO"
+    replay_start: date = DEFAULT_REPLAY_START
+    replay_end: date = DEFAULT_REPLAY_END
+    timezone: str = "UTC"
+    telegram_token: str | None = field(default=None, repr=False)
+    telegram_chat_id: str | None = field(default=None, repr=False)
+    http_timeout: float = 10.0
+    http_retries: int = 2
+
+
+def load_settings(env_file: str | Path | None = None) -> Settings:
+    """Читает .env и переменные окружения; окружение имеет приоритет."""
+    path = env_file if env_file is not None else find_dotenv(usecwd=True)
+    values = dotenv_values(path) if path else {}
+    values.update(os.environ)
+
+    def optional(name):
+        value = values.get(name)
+        if value is None:
+            return None
+        return value.strip() or None
+
+    def required_or_default(name, default):
+        value = optional(name)
+        return default if value is None else value
+
+    def read_date(name, default):
+        value = required_or_default(name, default.isoformat())
+        try:
+            parsed = date.fromisoformat(value)
+            if parsed.isoformat() != value:
+                raise ValueError
+            return parsed
+        except ValueError:
+            raise ValueError(f"{name}: ожидается дата YYYY-MM-DD") from None
+
+    start = read_date("PRIME_REPLAY_START", DEFAULT_REPLAY_START)
+    end = read_date("PRIME_REPLAY_END", DEFAULT_REPLAY_END)
+    if start > end:
+        raise ValueError("PRIME_REPLAY_START не может быть позже PRIME_REPLAY_END")
+
+    level = required_or_default("PRIME_LOG_LEVEL", "INFO").upper()
+    if level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+        raise ValueError("PRIME_LOG_LEVEL: неизвестный уровень логирования")
+
+    timezone = required_or_default("PRIME_TIMEZONE", "UTC").upper()
+    if timezone != "UTC":
+        raise ValueError("PRIME_TIMEZONE: текущая реализация поддерживает только UTC")
+
+    try:
+        timeout = float(required_or_default("PRIME_HTTP_TIMEOUT", "10"))
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError
+    except ValueError:
+        raise ValueError("PRIME_HTTP_TIMEOUT: ожидается положительное число") from None
+
+    try:
+        retries = int(required_or_default("PRIME_HTTP_RETRIES", "2"))
+        if retries < 0:
+            raise ValueError
+    except ValueError:
+        raise ValueError("PRIME_HTTP_RETRIES: ожидается целое неотрицательное число") from None
+
+    return Settings(
+        dsn=optional("PRIME_DSN"),
+        db_schema=optional("PRIME_DB_SCHEMA"),
+        state_db=Path(required_or_default("PRIME_STATE_DB", "data/monitoring.sqlite")).expanduser(),
+        log_path=Path(required_or_default("PRIME_LOG_PATH", "logs/prime-monitor.log")).expanduser(),
+        log_level=level,
+        replay_start=start,
+        replay_end=end,
+        timezone=timezone,
+        telegram_token=optional("PRIME_TELEGRAM_TOKEN"),
+        telegram_chat_id=optional("PRIME_TELEGRAM_CHAT_ID"),
+        http_timeout=timeout,
+        http_retries=retries,
+    )
 
 
 def get_engine() -> Engine:
-    """Вернуть движок SQLAlchemy к базе ПРАЙМ.
-
-    Файл .env ищется вверх по дереву от текущей папки, поэтому функция
-    работает и из корня проекта, и из notebooks/.
-    """
-    load_dotenv(find_dotenv(usecwd=True))
-
-    dsn = os.environ.get("PRIME_DSN")
-    if not dsn:
+    """Возвращает движок SQLAlchemy. Подключение необходимо только для загрузки данных."""
+    settings = load_settings()
+    if not settings.dsn:
         raise RuntimeError(
             "Не найдена переменная PRIME_DSN. "
             "Скопируйте .env.example в .env и впишите строку, "
             "которую выдал бот курса по команде /db."
         )
 
-    return create_engine(dsn)
+    from sqlalchemy import create_engine
+
+    return create_engine(settings.dsn)

@@ -11,7 +11,7 @@
 Необходимы Python 3.12 или новее, Git и uv. Команды ниже приведены для Windows PowerShell.
 
 ```powershell
-git clone -b feature/project-docs https://github.com/ART1X1/prime-monitor.git
+git clone -b feature/configuration https://github.com/ART1X1/prime-monitor.git
 cd prime-monitor
 uv sync
 ```
@@ -19,18 +19,40 @@ uv sync
 Для подключения к учебной базе PostgreSQL скопируйте `.env.example` в `.env` и укажите строку подключения, полученную от бота курса по команде `/db`:
 
 ```powershell
-Copy-Item .env.example .env
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
 Не публикуйте `.env`. Для текущих операций с локальным состоянием подключение к PostgreSQL не требуется.
+
+## Конфигурация
+
+Параметры задаются в `.env`. Переменные окружения имеют приоритет. Если `.env` уже существует, добавьте нужные параметры из `.env.example`, не заменяя пароль. Команды мониторинга и расписание запускаются из корня проекта, относительно которого разрешаются локальные пути.
+
+| Параметр | Значение по умолчанию / назначение |
+|---|---|
+| `PRIME_DSN` | Строка подключения к PostgreSQL (секрет) |
+| `PRIME_STATE_DB` | `data/monitoring.sqlite` |
+| `PRIME_LOG_PATH` | `logs/prime-monitor.log` |
+| `PRIME_LOG_LEVEL` | `INFO` (рекомендуемый уровень для журнала запусков) |
+| `PRIME_REPLAY_START` | 2025-01-07 |
+| `PRIME_REPLAY_END` | 2026-08-31 |
+| `PRIME_TIMEZONE` | UTC |
+| `PRIME_DB_SCHEMA` | Схема учебной базы, заполняется при интеграции |
+| `PRIME_TELEGRAM_TOKEN`, `PRIME_TELEGRAM_CHAT_ID` | Настройки отправки, заполняются при интеграции |
+| `PRIME_HTTP_TIMEOUT` | 10 секунд |
+| `PRIME_HTTP_RETRIES` | 2 повторные попытки |
+
+Выбираем UTC для единых границ календарного дня и сопоставимости исторических данных. Загрузку и расчёт метрик по этим границам необходимо подтвердить при интеграции с PostgreSQL. Параметры внешнего API, Telegram, схемы и бизнес-пороги окончательно согласуются с модулями команды. Для локального запуска они не обязательны. Если меняются пути к данным или журналам, держите их в игнорируемых Git каталогах.
+
+Режим replay по умолчанию берёт даты из конфигурации. Параметры CLI `--start` и `--end` позволяют явно указать другой диапазон.
 
 ## Запуск
 
 Отчёт за день или неделю:
 
 ```powershell
-uv run python project_cli.py report --date 2026-08-24 --period day
-uv run python project_cli.py report --date 2026-08-24 --period week
+uv run prime report --date 2026-08-24 --period day
+uv run prime report --date 2026-08-24 --period week
 ```
 
 Для дневного отчёта сравниваются два предшествующих дня, для недельного — две завершённые календарные недели.
@@ -38,13 +60,13 @@ uv run python project_cli.py report --date 2026-08-24 --period week
 Последовательная обработка исторических дат (одна необработанная дата за запуск):
 
 ```powershell
-uv run python project_cli.py replay --start 2025-01-07 --end 2026-08-31
+uv run prime replay
 ```
 
 Обработка заданного диапазона:
 
 ```powershell
-uv run python project_cli.py backfill --start 2025-01-07 --end 2025-01-10 --period day
+uv run prime backfill --start 2025-01-07 --end 2025-01-10 --period day
 ```
 
 Дашборд состояния обработки:
@@ -82,14 +104,14 @@ Unregister-ScheduledTask -TaskName "PrimeMonitorReplay" -Confirm:$false
 
 | Файл | Назначение |
 |---|---|
-| `project_cli.py` | Командный интерфейс report, replay, backfill |
-| `report_periods.py` | Расчёт сравниваемых отчётных периодов |
-| `project_state.py` | Локальное состояние обработки и история запусков в SQLite |
-| `project_logging.py` | Журналирование событий |
+| `src/prime/project_cli.py` | Командный интерфейс report, replay, backfill |
+| `src/prime/report_periods.py` | Расчёт сравниваемых отчётных периодов |
+| `src/prime/project_state.py` | Локальное состояние обработки и история запусков в SQLite |
+| `src/prime/project_logging.py` | Журналирование событий |
 | `dashboard.py` | Интерфейс мониторинга состояния |
 | `run_replay.ps1` | Запуск replay из виртуального окружения |
 | `register_scheduler.ps1` | Регистрация задачи Windows |
-| `src/prime/config.py` | Подключение к учебной базе PostgreSQL |
+| `src/prime/config.py` | Единая конфигурация и подключение к учебной базе PostgreSQL |
 | `src/prime/metrics.py` | Модуль бизнес-метрик |
 | `tests/` | Автоматические тесты |
 | `pyproject.toml`, `uv.lock` | Зависимости проекта |
@@ -106,4 +128,4 @@ uv run python -m unittest discover -s tests -v
 
 ## Текущее состояние
 
-На текущем этапе CLI рассчитывает отчётные периоды и регистрирует обработку дат. Интеграция расчёта бизнес-метрик из PostgreSQL с CLI и итоговая проверка дашборда остаются отдельными задачами. Успешный статус запуска сам по себе не подтверждает расчёт бизнес-метрик.
+На текущем этапе CLI рассчитывает отчётные периоды и регистрирует обработку дат. Интеграция расчёта бизнес-метрик из PostgreSQL с CLI и доработка аналитического дашборда остаются отдельными задачами. Успешный статус запуска сам по себе не подтверждает расчёт бизнес-метрик.

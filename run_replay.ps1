@@ -1,6 +1,6 @@
 param(
-    [string]$Start = '2025-01-07',
-    [string]$End = '2026-08-31'
+    [string]$Start,
+    [string]$End
 )
 
 $ErrorActionPreference = 'Stop'
@@ -10,7 +10,10 @@ try {
     if (-not (Test-Path $python)) {
         throw 'Virtual environment not found. Run uv sync first.'
     }
-    & $python -m prime.project_cli replay --start $Start --end $End
+    $replayArgs = @('-m', 'prime.project_cli', 'replay')
+    if ($Start) { $replayArgs += @('--start', $Start) }
+    if ($End) { $replayArgs += @('--end', $End) }
+    & $python @replayArgs
     if ($LASTEXITCODE -ne 0) {
         exit $LASTEXITCODE
     }

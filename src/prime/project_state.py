@@ -1,15 +1,18 @@
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
 import sqlite3
 
 
-DB_PATH = Path("data/monitoring.sqlite")
+from .config import load_settings
+
+
+DB_PATH = None
 
 
 def connect():
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+    path = DB_PATH if DB_PATH is not None else load_settings().state_db
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     return conn
 
