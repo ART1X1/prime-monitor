@@ -1,8 +1,12 @@
 import argparse
 import logging
+import json
+from pathlib import Path
 from datetime import date, timedelta
 
 from .config import load_settings
+from .business_report import build_business_report
+from .factor_analysis import calculate_factor_analysis
 from .project_state import (
     ReplayBusyError,
     fail_run,
@@ -12,6 +16,8 @@ from .project_state import (
     replay_lock,
     next_unprocessed_date,
     start_run,
+    save_factor_analysis,
+    save_business_report,
 )
 from .report_periods import get_report_periods
 from .project_logging import setup_logging
@@ -49,7 +55,8 @@ def run_report(report_date, period):
 
     try:
         result = process_date(report_date, period)
-        finish_run(run_id)
+        finish_run(run_id, factor_result=result.get("factor_analysis"),
+                       business_result=result.get("business_report"))
         logger.info("Run %s completed", run_id)
         return result
 
@@ -75,8 +82,9 @@ def run_replay(start_date, end_date):
 
         run_id = start_run("replay", report_date)
         try:
-            process_date(report_date, "day")
-            complete_replay(run_id, report_date)
+            result = process_date(report_date, "day")
+            complete_replay(run_id, report_date, factor_result=result.get("factor_analysis"),
+                       business_result=result.get("business_report"))
         except Exception as exc:
             fail_run(run_id, exc)
             logger.exception("Run %s failed", run_id)
@@ -96,8 +104,9 @@ def run_backfill(start_date, end_date, period):
         run_id = start_run("backfill", current_date)
 
         try:
-            process_date(current_date, period)
-            finish_run(run_id)
+            result = process_date(current_date, period)
+            finish_run(run_id, factor_result=result.get("factor_analysis"),
+                       business_result=result.get("business_report"))
             logger.info("Run %s completed", run_id)
 
         except Exception as exc:
@@ -175,6 +184,25 @@ def build_parser(settings=None):
         default="day",
     )
 
+    factor_parser = subparsers.add_parser(
+        "factor", help="Факторный анализ по переданным недельным агрегатам",
+    )
+    factor_parser.add_argument("--date", type=parse_date, required=True)
+    factor_parser.add_argument("--input", type=Path, required=True)
+    factor_parser.add_argument("--save", action="store_true",
+                               help="Сохранить результат в локальной SQLite")
+
+    analytics_parser = subparsers.add_parser(
+        "analytics", help="Бизнес-метрики по переданным дневным агрегатам",
+    )
+    analytics_parser.add_argument("--date", type=parse_date, required=True)
+    source = analytics_parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--input", type=Path)
+    source.add_argument("--live", action="store_true")
+    analytics_parser.add_argument("--confirmed", action="store_true", help="Полнота выгрузки подтверждена внешней проверкой")
+    analytics_parser.add_argument("--save", action="store_true",
+                                  help="Сохранить офлайн-расчёт в локальной SQLite")
+
     return parser
 
 
@@ -182,6 +210,39 @@ def main():
     parser = build_parser()
     args = parser.parse_args()
     setup_logging()
+
+    if args.command == "analytics":
+        try:
+            if args.live:
+                from .live_source import load_live_report
+                result = load_live_report(args.date, confirmed=args.confirmed)
+            else:
+                if args.confirmed:
+                    parser.error("--confirmed применяется только с --live")
+                data = json.loads(args.input.read_text(encoding="utf-8-sig"))
+                result = build_business_report(args.date, data["days"], data.get("inflation_rows"))
+                result["source"] = "offline_input"
+                result["factor_analysis"]["source"] = "offline_input"
+            if args.save:
+                save_business_report(result)
+                logger.info("Business report saved date=%s", args.date)
+            print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            parser.error(f"Ошибка входных данных бизнес-отчёта: {exc}")
+        return
+
+    if args.command == "factor":
+        try:
+            data = json.loads(args.input.read_text(encoding="utf-8-sig"))
+            result = calculate_factor_analysis(args.date, data["previous"], data["current"])
+            result["source"] = "offline_input"
+            if args.save:
+                save_factor_analysis(result)
+                logger.info("Factor analysis saved date=%s status=%s", args.date, result["status"])
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            parser.error(f"Ошибка входных данных факторного анализа: {exc}")
+        return
 
     if args.command == "report":
         run_report(args.date, args.period)

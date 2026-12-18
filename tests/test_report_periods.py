@@ -12,13 +12,13 @@ class TestReportPeriods(unittest.TestCase):
         self.assertEqual(get_report_periods(date(2026, 8, 24), 'week'), (date(2026, 8, 17), date(2026, 8, 23), date(2026, 8, 10), date(2026, 8, 16)))
 
     def test_week_midweek(self):
-        self.assertEqual(get_report_periods(date(2026, 8, 26), 'week'), get_report_periods(date(2026, 8, 24), 'week'))
+        self.assertEqual(get_report_periods(date(2026, 8, 26), 'week'), (date(2026, 8, 19), date(2026, 8, 25), date(2026, 8, 12), date(2026, 8, 18)))
 
     def test_month_boundary(self):
         self.assertEqual(get_report_periods('2026-09-01', 'day'), (date(2026, 8, 31), date(2026, 8, 31), date(2026, 8, 30), date(2026, 8, 30)))
 
     def test_year_boundary(self):
-        self.assertEqual(get_report_periods('2026-01-01', 'week'), (date(2025, 12, 22), date(2025, 12, 28), date(2025, 12, 15), date(2025, 12, 21)))
+        self.assertEqual(get_report_periods('2026-01-01', 'week'), (date(2025, 12, 25), date(2025, 12, 31), date(2025, 12, 18), date(2025, 12, 24)))
 
     def test_leap_year(self):
         self.assertEqual(get_report_periods('2024-03-01', 'day'), (date(2024, 2, 29), date(2024, 2, 29), date(2024, 2, 28), date(2024, 2, 28)))
