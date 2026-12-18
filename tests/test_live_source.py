@@ -27,7 +27,13 @@ class TestLiveSource(unittest.TestCase):
             self.assertFalse(read_daily(*args)[0]['payments_ok'])
 
     def test_inflation_months_are_loaded_besides_two_weeks(self):
-        windows = load_windows(date(2026, 8, 13))
+        windows = load_windows(date(2026, 8, 13), date(2026, 7, 1))
         self.assertEqual(windows[0], (date(2026, 7, 30), date(2026, 8, 13)))
         self.assertIn((date(2025, 7, 1), date(2025, 8, 1)), windows)
         self.assertIn((date(2026, 7, 1), date(2026, 8, 1)), windows)
+
+    def test_without_inflation_and_other_month(self):
+        self.assertEqual(load_windows(date(2026, 6, 10)), ((date(2026, 5, 27),date(2026, 6, 10)),))
+        windows = load_windows(date(2026, 6, 10), date(2026, 4, 1))
+        self.assertIn((date(2025,4,1), date(2025,5,1)), windows)
+        self.assertIn((date(2026,4,1), date(2026,5,1)), windows)

@@ -141,7 +141,7 @@ class TestFactorStorage(unittest.TestCase):
                 WHEN NEW.status = 'success'
                 BEGIN SELECT RAISE(ABORT, 'factor write rollback'); END
             """)
-        with patch.object(cli, "process_date", return_value={"factor_analysis": self.result}),                 patch.object(cli, "logger"), redirect_stdout(StringIO()):
+        with patch.object(cli, "process_date", return_value={"factor_analysis": self.result, "business_report": {"report_date": REPORT_DATE.isoformat(), "factor_analysis": self.result}}),                 patch.object(cli, "logger"), redirect_stdout(StringIO()):
             with self.assertRaises(sqlite3.IntegrityError):
                 cli.run_replay(REPORT_DATE, REPORT_DATE)
             self.assertIsNone(state.get_factor_analysis(REPORT_DATE))
@@ -154,7 +154,7 @@ class TestFactorStorage(unittest.TestCase):
         self.assertEqual(state.get_factor_analysis(REPORT_DATE), self.result)
 
     def test_report_and_backfill_integration(self):
-        with patch.object(cli, "process_date", return_value={"factor_analysis": self.result}),                 patch.object(cli, "logger"):
+        with patch.object(cli, "process_date", return_value={"factor_analysis": self.result, "business_report": {"report_date": REPORT_DATE.isoformat(), "factor_analysis": self.result}}),                 patch.object(cli, "logger"):
             cli.run_report(REPORT_DATE, "week")
             cli.run_backfill(REPORT_DATE, REPORT_DATE, "week")
         self.assertEqual(state.get_factor_analysis(REPORT_DATE), self.result)

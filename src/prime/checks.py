@@ -216,10 +216,74 @@ def check_period(start: date, end: date) -> Report:
     )
 
 
+@dataclass(frozen=True)
+class CheckedDay:
+    payments: list[Payment]
+    report: Report
+    sessions: int | None
+
+
+# Один запрос на диапазон, но качество оценивается отдельно для каждых суток.
+# Граница эталона для каждого дня — именно 28 предыдущих суток.
+def check_daily_periods(start: date, end: date, *, engine, payments_only=False):
+    lo, hi = period_bounds(start, end)
+    params = {"period_start": lo, "period_end": hi}
+    ref_lo, _ = period_bounds(start - timedelta(days=REFERENCE_DAYS), start)
+    with engine.connect() as conn:
+        conn.execute(SET_UTC_SQL)
+        payments = _load_payments(conn, params)
+        reference = _load_day_stats(conn, {"period_start": ref_lo, "period_end": hi})
+        joined = dict(conn.execute(text("""
+            select (p.paid_at at time zone 'UTC')::date as day, coalesce(sum(p.amount), 0)
+            from prime.payments p join prime.subscriptions s on s.subscription_id = p.subscription_id
+            where p.paid_at >= :period_start and p.paid_at < :period_end and p.status = 'success'
+            group by 1
+        """), params).all())
+        source = dict(conn.execute(text("""
+            select (paid_at at time zone 'UTC')::date as day, coalesce(sum(amount), 0)
+            from prime.payments where paid_at >= :period_start and paid_at < :period_end
+            and status = 'success' group by 1
+        """), params).all())
+        sessions = {} if payments_only else {
+            row.day: (int(row.invalid), int(row.valid))
+            for row in conn.execute(text("""
+                select (started_at at time zone 'UTC')::date as day,
+                       count(*) filter (where ended_at < started_at) as invalid,
+                       count(distinct usage_id) filter (where ended_at > started_at) as valid
+                from prime.service_usage where started_at >= :period_start and started_at < :period_end
+                group by 1
+            """), params)
+        }
+    by_day = _group_days(payments)
+    conflicts = _conflict_ids(payments)
+    result = {}
+    for day in calendar_days(start, end):
+        rows = by_day.get(day, [])
+        ref = [item for item in reference if day - timedelta(days=REFERENCE_DAYS) <= item.day < day]
+        invalid, valid = sessions.get(day, (0, 0))
+        quality = assess([day], rows, ref, invalid, valid,
+                         source.get(day, Decimal(0)), joined.get(day, Decimal(0)))
+        missing_id = any(item.payment_id == "None" or not item.payment_id for item in rows)
+        quality.checks.append(Check("payment_id_present", not missing_id,
+            "Наличие payment_id", "Исключить затронутые сутки.",
+            "Есть платежи без идентификатора." if missing_id else "Все идентификаторы заполнены."))
+        cross_day = {item.payment_id for item in rows if item.payment_id in conflicts}
+        quality.checks.append(Check("cross_day_conflicts", not cross_day,
+            "Уникальность payment_id во всём окне", "Исключить затронутые сутки.",
+            f"Конфликтующих id в окне: {len(cross_day)}."))
+        result[day] = CheckedDay(rows, quality, valid if not payments_only else None)
+    return result
+
+
 def _load_payments(conn: Connection, params: dict[str, datetime]) -> list[Payment]:
     rows = []
     for raw in conn.execute(PAYMENTS_SQL, params).mappings():
-        payment_id, subscription_id, paid_at, amount, status = _payment_row(raw)
+        # Не округляем и не отбрасываем плохие строки до проверки качества.
+        payment_id = str(raw["payment_id"])
+        subscription_id = str(raw["subscription_id"])
+        paid_at = _as_utc_text(raw["paid_at"])
+        amount = raw["amount"] if raw["amount"] is not None else "NaN"
+        status = str(raw["status"])
         rows.append(
             Payment(
                 payment_id=payment_id,
@@ -294,7 +358,7 @@ def _similar_group_count(payments: list[Payment]) -> int:
 
 
 def _bad_amount_count(payments: list[Payment]) -> int:
-    return sum(1 for payment in payments if payment.amount <= 0)
+    return sum(1 for payment in payments if not payment.amount.is_finite() or payment.amount <= 0 or payment.amount * 100 != (payment.amount * 100).to_integral_value())
 
 
 def _bad_status_count(payments: list[Payment]) -> int:
@@ -326,7 +390,7 @@ def _day_revenue(
     for payment in _one_copy(payments):
         if payment.payment_id in conflict_ids:
             continue
-        if payment.amount <= 0 or payment.status not in KNOWN_STATUSES:
+        if not payment.amount.is_finite() or payment.amount <= 0 or payment.status not in KNOWN_STATUSES:
             continue
         if payment.status != "success":
             continue
@@ -555,7 +619,7 @@ def _revenue_match_check(
 ) -> Check:
     source = _money(source_revenue)
     joined = _money(joined_revenue)
-    passed = source == joined
+    passed = source.is_finite() and joined.is_finite() and source == joined
     published = ", ".join(
         f"{day.isoformat()}={'недоступна' if value is None else value}"
         for day, value in revenue_by_day.items()

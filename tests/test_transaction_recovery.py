@@ -14,6 +14,13 @@ from prime import project_cli as cli
 from prime import project_state as state
 
 
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "business_example.json"
+
+def report(day):
+    from prime.business_report import build_business_report
+    return build_business_report(day, [])
+
+
 class TestTransactionRecovery(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
@@ -29,7 +36,7 @@ class TestTransactionRecovery(unittest.TestCase):
 
     def run_replay(self, end=None):
         with redirect_stdout(StringIO()), patch.object(cli, "logger"):
-            return cli.run_replay(self.day, end or self.next_day)
+            return cli.run_replay(self.day, end or self.next_day, FIXTURE)
 
     def subprocess_env(self):
         env = {key: value for key, value in os.environ.items()
@@ -38,20 +45,21 @@ class TestTransactionRecovery(unittest.TestCase):
             PRIME_STATE_DB=str(self.db),
             PRIME_LOG_PATH=str(self.root / "monitor.log"),
             PYTHONIOENCODING="utf-8",
+            TEST_PRIME_INPUT=str(FIXTURE),
         )
         return env
 
     def subprocess_replay(self):
         return subprocess.run(
             [sys.executable, "-m", "prime.project_cli", "replay",
-             "--start", self.day.isoformat(), "--end", self.next_day.isoformat()],
+             "--start", self.day.isoformat(), "--end", self.next_day.isoformat(), "--input", str(FIXTURE)],
             cwd=self.root, env=self.subprocess_env(), capture_output=True,
             text=True, encoding="utf-8", timeout=30,
         )
 
     def test_atomic_success(self):
         run_id = state.start_run("replay", self.day)
-        state.complete_replay(run_id, self.day)
+        state.complete_replay(run_id, self.day, business_result=report(self.day))
         self.assertTrue(state.is_processed(self.day))
         run = state.recent_runs()[0]
         self.assertEqual(run["status"], "success")
@@ -65,17 +73,16 @@ class TestTransactionRecovery(unittest.TestCase):
     def test_wrong_run_rolls_back_date(self):
         run_id = state.start_run("replay", self.next_day)
         with self.assertRaises(RuntimeError):
-            state.complete_replay(run_id, self.day)
+            state.complete_replay(run_id, self.day, business_result=report(self.day))
         self.assertFalse(state.is_processed(self.day))
         self.assertEqual(state.recent_runs()[0]["status"], "running")
 
-    def test_duplicate_date_cannot_be_completed_twice(self):
-        state.complete_replay(state.start_run("replay", self.day), self.day)
+    def test_duplicate_date_is_upserted(self):
+        state.complete_replay(state.start_run("replay", self.day), self.day, business_result=report(self.day))
         run_id = state.start_run("replay", self.day)
-        with self.assertRaises(sqlite3.IntegrityError):
-            state.complete_replay(run_id, self.day)
+        state.complete_replay(run_id, self.day, business_result=report(self.day))
         self.assertTrue(state.is_processed(self.day))
-        self.assertEqual(state.recent_runs()[0]["status"], "running")
+        self.assertEqual(state.recent_runs()[0]["status"], "success")
         with closing(state.connect()) as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM processed_days").fetchone()[0], 1)
 
@@ -126,7 +133,7 @@ def connect_with_crash():
     conn.set_trace_callback(interrupt)
     return conn
 state.connect = connect_with_crash
-cli.run_replay(date(2026, 8, 24), date(2026, 8, 25))
+cli.run_replay(date(2026, 8, 24), date(2026, 8, 25), os.environ["TEST_PRIME_INPUT"])
 """
         result = subprocess.run(
             [sys.executable, "-c", code], cwd=self.root,
@@ -164,6 +171,7 @@ cli.run_replay(date(2026, 8, 24), date(2026, 8, 25))
         report_run = state.start_run("report", self.day)
         state.mark_processed(self.next_day)
         self.assertEqual(self.run_replay(), self.day)
+        self.assertEqual(self.run_replay(), self.next_day)
         self.assertIsNone(self.run_replay())
         runs = {r["run_id"]: r for r in state.recent_runs()}
         self.assertTrue(state.is_processed(previous))

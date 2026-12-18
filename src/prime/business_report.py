@@ -7,7 +7,7 @@ from math import isclose, isfinite
 from .factor_analysis import calculate_factor_analysis
 from .inflation_analysis import compare_with_inflation
 from .metrics import average_active_base, revenue_for_period
-from .payment_metrics import average_payment, failure_rate, payments_per_subscription
+from .payment_metrics import average_payment, decline_rate, refund_rate, payments_per_subscription
 from .report_periods import get_report_periods
 
 
@@ -19,6 +19,10 @@ def _payments_ok(day):
     if day.get("payments_ok") is not True:
         return False
     a, n, r = (day.get(key) for key in ("attempts", "successful", "revenue_minor"))
+    if "failed" in day or "refunded" in day:
+        failed, refunded = day.get("failed"), day.get("refunded")
+        if not all(_valid_count(value) for value in (a, n, failed, refunded)) or a != n + failed + refunded:
+            return False
     return (
         all(_valid_count(value) for value in (a, n, r))
         and a > 0 and n <= a and (n == 0) == (r == 0)
@@ -66,7 +70,8 @@ def _calculate_period(index, start, end, usage_loader=None, churn_loader=None):
         "average_active": average_active_base(records) if subscriptions_ok else None,
         "payment_frequency": payments_per_subscription(records) if payments_ok and subscriptions_ok else None,
         "average_payment": average_payment(records) if payments_ok else None,
-        "failure_rate": failure_rate(records) if payments_ok else None,
+        "decline_rate": decline_rate(records) if payments_ok else None,
+        "refund_rate": refund_rate(records) if payments_ok else None,
         "churn_rate": None,
         "sessions_per_100": None,
     }

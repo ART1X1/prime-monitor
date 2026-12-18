@@ -1,4 +1,6 @@
 from contextlib import closing
+from datetime import date
+from decimal import Decimal
 
 import streamlit as st
 from html import escape
@@ -6,16 +8,18 @@ import plotly.graph_objects as go
 
 from prime.config import load_settings
 from prime.project_state import (connect, init_db, recent_runs, list_business_dates,
-                                 get_business_report, list_factor_dates, get_factor_analysis)
+                                 get_business_report, list_factor_dates, get_factor_analysis,
+                                 anomaly_history, quality_history)
 
 BLUE, PINK, INK, PALE = '#005BFF', '#F1117E', '#001A34', '#E5EFFF'
 METRICS = [
     ('revenue', 'Выручка', 2, 1, ' ₽'),
-    ('average_active', 'Активная база', 0, 1, ''),
+    ('average_active', 'Активная база', 2, 1, ''),
     ('churn_rate', 'Отток подписок', 2, 100, '%'),
     ('average_payment', 'Средний платёж', 2, 1, ' ₽'),
     ('payment_frequency', 'Платежи на подписку', 4, 1, ''),
-    ('failure_rate', 'Неуспешные платежи', 2, 100, '%'),
+    ('decline_rate', 'Доля отказов', 2, 100, '%'),
+    ('refund_rate', 'Доля возвратов', 2, 100, '%'),
     ('sessions_per_100', 'Сессии на 100 подписок в сутки', 2, 1, ''),
 ]
 
@@ -64,7 +68,7 @@ def waterfall(result):
 
 
 def factor_section(result, chart_key="factor_business"):
-    st.subheader('Что изменило выручку')
+    st.subheader('Что изменило выручку за неделю')
     if not result or result.get('status') != 'ok':
         st.info((result or {}).get('reason') or 'Нет сохранённого факторного расчёта.')
         return
@@ -72,15 +76,24 @@ def factor_section(result, chart_key="factor_business"):
     cols = st.columns(3)
     for col, label, key in zip(cols, ['Предыдущая выручка', 'Текущая выручка', 'Изменение'], ['previous_revenue','current_revenue','total_change']):
         col.metric(label, money(result[key]), border=True)
-    st.plotly_chart(waterfall(result), use_container_width=True, key=chart_key)
-    effects = {label: float(result[key]) for label,key in [('Активная база','base_effect'),('Частота платежей','frequency_effect'),('Средний платёж','price_effect')]}
-    main = max(effects, key=lambda k: abs(effects[k]))
-    st.markdown(f"**Основной фактор изменения выручки: {main.lower()}.** Вклад составил {fmt(effects[main], 2, ' ₽')}.")
+    st.plotly_chart(waterfall(result), width="stretch", key=chart_key)
+    effects = {label: Decimal(result[key]) for label,key in [('Активная база','base_effect'),('Частота платежей','frequency_effect'),('Средний платёж','price_effect')]}
+    total = Decimal(result["total_change"])
+    residual = sum(effects.values()) - total
+    if residual != 0:
+        st.error("Сумма вкладов не совпадает с изменением выручки.")
+    elif all(v == 0 for v in effects.values()):
+        st.markdown("**Выручка не изменилась.**")
+    elif total == 0:
+        st.markdown("**Выручка не изменилась: положительные и отрицательные вклады взаимно компенсировались.**")
+    else:
+        main = max(effects, key=lambda k: abs(effects[k]))
+        st.markdown(f"**Основной фактор изменения выручки: {main.lower()}.** Вклад составил {fmt(effects[main], 2, ' ₽')}.")
     negative = -sum(min(v,0) for v in effects.values())
     positive = sum(max(v,0) for v in effects.values())
-    if negative and positive:
+    if negative and positive and total != 0:
         st.write(f'Положительные эффекты компенсировали {fmt(positive/negative*100, 1, "%")} отрицательных эффектов.')
-    st.caption('Метод цепных подстановок. Остаток сверки: '+fmt(round(sum(effects.values())-float(result['total_change']),2)+0.0,2,' ₽'))
+    st.caption('Метод цепных подстановок. Остаток сверки: '+fmt(residual,2,' ₽'))
     with st.expander('Исходные значения факторов'):
         st.dataframe([{'Фактор': label, 'Предыдущий': fmt(result['previous'][key], digits), 'Текущий': fmt(result['current'][key], digits)} for key,label,digits in [('average_active','Активная база',2),('successful_payments','Успешные платежи',0),('payment_frequency','Частота',6),('average_payment','Средний платёж, ₽',2)]], hide_index=True)
 
@@ -99,24 +112,24 @@ def business():
     if report.get('source') != 'live_postgresql':
         st.warning('Отчёт не получен из live PostgreSQL.')
     st.markdown('### Состояние бизнеса')
-    for group in (METRICS[:3], METRICS[3:]):
+    for group in (METRICS[:4], METRICS[4:]):
         cols = st.columns(len(group))
         for col, (key,label,digits,scale,unit) in zip(cols,group):
             a,b = prev['metrics'].get(key),cur['metrics'].get(key)
             delta = None if a is None or b is None else ((b-a)*100 if scale==100 else ((b/a-1)*100 if a else None))
             change = 'Нет сравнения' if delta is None else ('+' if delta>0 else '')+fmt(delta,2,' п.п.' if scale==100 else '%')
-            bad = delta is not None and (delta>0 if key in ('churn_rate','failure_rate') else delta<0)
-            value = money(b) if key=='revenue' else fmt(b/1000,1,' тыс.') if key=='average_active' and b is not None else fmt(None if b is None else b*scale,digits,unit)
+            bad = delta is not None and (delta>0 if key in ('churn_rate','decline_rate','refund_rate') else delta<0)
+            value = money(b) if key=='revenue' else fmt(None if b is None else b*scale,digits,unit)
             col.markdown(f'<div class="prime-kpi"><div class="prime-label">{escape(label)}</div><div class="prime-value">{escape(value)}</div><div style="color:{PINK if bad else BLUE}">{escape(change)}</div></div>',unsafe_allow_html=True)
     st.subheader('Отток подписок')
     a,b = prev['metrics'].get('churn_rate'),cur['metrics'].get('churn_rate')
     if a is not None and b is not None:
         fig=go.Figure(go.Bar(y=['Предыдущий период','Текущий период'],x=[a*100,b*100],orientation='h',marker_color=['#A9C7FF',PINK if b>a else BLUE],text=[fmt(a*100,2,'%'),fmt(b*100,2,'%')],textposition='outside',cliponaxis=False))
         fig.update_xaxes(range=[0,max(a,b)*125 or 1],ticksuffix='%')
-        st.plotly_chart(style(fig,220),use_container_width=True,key='churn_compare')
+        st.plotly_chart(style(fig,220),width="stretch",key='churn_compare')
         st.write(f"Отток {'вырос' if b>a else 'снизился' if b<a else 'не изменился'}: {fmt(a*100,2,'%')} → {fmt(b*100,2,'%')}." )
     with st.expander('Подробное сравнение всех показателей'):
-        st.dataframe([{'Показатель':label,'Предыдущий':fmt(None if prev['metrics'].get(key) is None else prev['metrics'][key]*scale,digits,unit),'Текущий':fmt(None if cur['metrics'].get(key) is None else cur['metrics'][key]*scale,digits,unit)} for key,label,digits,scale,unit in METRICS],hide_index=True,use_container_width=True)
+        st.dataframe([{'Показатель':label,'Предыдущий':fmt(None if prev['metrics'].get(key) is None else prev['metrics'][key]*scale,digits,unit),'Текущий':fmt(None if cur['metrics'].get(key) is None else cur['metrics'][key]*scale,digits,unit)} for key,label,digits,scale,unit in METRICS],hide_index=True,width="stretch")
     for section in (prev,cur):
         details=section.get('churn_details')
         if details: st.caption(f"{section['period_start']}: завершилось {details['churned']:,} из {details['active_start']:,} подписок начальной когорты.".replace(',',' '))
@@ -132,25 +145,61 @@ def business():
     if inf.get('status')=='ok':
         cols=st.columns(3)
         for col,key,label in zip(cols,['payment_growth_pct','inflation_pct','real_growth_pct'],['Рост платежа','Инфляция','Реальный рост']): col.metric(label,fmt(inf.get(key),2,'%'),border=True)
-    st.subheader('История показателей')
-    if len(dates)<2:
-        st.info('Для графика динамики нужны минимум два сохранённых отчёта.')
+    st.subheader('Проверки качества')
+    checks = quality_history(selected)
+    if checks:
+        st.dataframe([{"Дата данных": c["date"], "Проверка": c["code"],
+                       "Статус": "OK" if c["passed"] else "Проблема",
+                       "Пояснение": c.get("detail", "")} for c in checks], hide_index=True)
     else:
-        key=st.selectbox('Показатель', [m[0] for m in METRICS],format_func=lambda k:next(m[1] for m in METRICS if m[0]==k))
-        _,label,digits,scale,unit=next(m for m in METRICS if m[0]==key)
-        history=[]
-        for d in sorted(dates):
-            r=get_business_report(d)
-            if r.get('source')!=report.get('source'): continue
-            v=r['comparisons'][period]['current']['metrics'].get(key)
-            history.append((d,None if v is None else v*scale))
-        fig=go.Figure(go.Scatter(x=[x[0] for x in history],y=[x[1] for x in history],mode='lines+markers',line={'color':BLUE,'width':3},connectgaps=False))
-        fig.update_yaxes(ticksuffix=unit)
-        if key == 'revenue':
-            fig.update_yaxes(tickformat=',.0f')
-            fig.update_traces(customdata=[fmt(v, 2, ' ₽') for _, v in history], hovertemplate='%{x}: %{customdata}<extra></extra>')
-        st.plotly_chart(style(fig),use_container_width=True)
-        st.caption('Только сохранённые отчёты того же источника; пропуски не заполняются.')
+        st.info("Для этой даты нет сохранённых проверок.")
+    st.subheader('История аномалий')
+    events = anomaly_history(selected)
+    if events:
+        st.dataframe([{"Дата данных": e["data_date"], "Показатель": e["rule"],
+                       "Значение": e["value"], "Порог": e["threshold"],
+                       "Ведущий канал": ", ".join(e.get("leading_channels", [])),
+                       "Доля канала": fmt(e["leading_channel_share"] * 100, 1, "%") if "leading_channel_share" in e else "",
+                       "Пояснение": e["detail"]} for e in events], hide_index=True)
+    else:
+        st.info("Нет сохранённых событий на выбранную дату и ранее.")
+    st.subheader('История показателей')
+    selected_date = date.fromisoformat(selected)
+    eligible = [date.fromisoformat(d) for d in dates if d <= selected]
+    earliest = min(eligible)
+    a, b = st.columns(2)
+    start = a.date_input("Начало графика метрик", earliest, min_value=earliest, max_value=selected_date, key=f"history_start_{selected}")
+    end = b.date_input("Конец графика метрик", selected_date, min_value=earliest, max_value=selected_date, key=f"history_end_{selected}")
+    if start > end:
+        st.error("Начало периода графика позже окончания.")
+        return
+    key=st.selectbox('Показатель', [m[0] for m in METRICS],format_func=lambda k:next(m[1] for m in METRICS if m[0]==k))
+    _,label,digits,scale,unit=next(m for m in METRICS if m[0]==key)
+    history=metric_history(dates, selected, start, end, period, key, scale, report.get("source"))
+    if not history:
+        st.info("Нет сохранённых отчётов в выбранном диапазоне.")
+        return
+    fig=go.Figure(go.Scatter(x=[x[0] for x in history],y=[x[1] for x in history],mode='lines+markers',line={'color':BLUE,'width':3},connectgaps=False))
+    fig.update_yaxes(ticksuffix=unit)
+    if key == 'revenue':
+        fig.update_yaxes(tickformat=',.0f')
+        fig.update_traces(customdata=[fmt(v, 2, ' ₽') for _, v in history], hovertemplate='%{x}: %{customdata}<extra></extra>')
+    st.plotly_chart(style(fig),width="stretch")
+    st.caption('Только сохранённые отчёты того же источника; пропуски и старые даты без разбивки отказов и возвратов не заполняются.')
+
+
+def metric_history(dates, selected, start, end, period, key, scale, source):
+    """Локальная история, без будущих относительно выбранной даты записей."""
+    history = []
+    for d in sorted(dates):
+        if d > selected or not start <= date.fromisoformat(d) <= end:
+            continue
+        r = get_business_report(d)
+        if r.get("source") != source:
+            continue
+        v = r["comparisons"][period]["current"]["metrics"].get(key)
+        history.append((d, None if v is None else v * scale))
+    return history
 
 
 def technical(settings):
@@ -160,7 +209,7 @@ def technical(settings):
     if start>end:
         st.error('Дата начала не может быть позже окончания'); return
     with closing(connect()) as conn:
-        processed=conn.execute('SELECT COUNT(*) FROM processed_days WHERE report_date BETWEEN ? AND ?', (start.isoformat(),end.isoformat())).fetchone()[0]
+        processed=conn.execute('SELECT COUNT(*) FROM processed_days p JOIN business_results b USING(report_date) JOIN factor_results f USING(report_date) WHERE p.report_date BETWEEN ? AND ?', (start.isoformat(),end.isoformat())).fetchone()[0]
         statuses=dict(conn.execute('SELECT status, COUNT(*) FROM runs GROUP BY status').fetchall())
     total=(end-start).days+1
     cols=st.columns(4)

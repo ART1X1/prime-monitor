@@ -42,31 +42,78 @@ def format_period(periods):
     )
 
 
-def process_date(report_date, period):
+def process_date(report_date, period, input_path=None):
+    from .live_source import load_live_report
+    from .anomalies import run_report as check_anomalies, MemoryStore
+
     current_start, current_end, previous_start, previous_end = get_report_periods(report_date, period)
-    periods = dict(report_date=report_date, current_start=current_start, current_end=current_end, previous_start=previous_start, previous_end=previous_end)
+    periods = dict(report_date=report_date, current_start=current_start, current_end=current_end,
+                   previous_start=previous_start, previous_end=previous_end)
     logger.info("Processing date=%s period=%s", report_date, period)
     print(format_period(periods))
-    return periods
+    if input_path is not None:
+        data = json.loads(Path(input_path).read_text(encoding="utf-8-sig"))
+        report = build_business_report(report_date, data["days"], data.get("inflation_rows"))
+        report["source"] = report["factor_analysis"]["source"] = "offline_input"
+        # Для агрегатов локального файла доступны проверки самих агрегатов,
+        # но без исходных транзакций не проверяем аномалии реальной базы.
+        report["quality_checks"] = []
+        for part in report["comparisons"]["week"].values():
+            quality = part["quality"]
+            start = date.fromisoformat(part["period_start"])
+            end = date.fromisoformat(part["period_end"])
+            for offset in range((end - start).days + 1):
+                d = (start + timedelta(days=offset)).isoformat()
+                for code, key, reason in (
+                    ("offline_calendar", "missing_or_duplicate_dates", "Пропуск или дубликат дня"),
+                    ("offline_payments", "invalid_payment_dates", "Непроверенный или некорректный платёжный агрегат"),
+                    ("offline_subscriptions", "invalid_subscription_dates", "Непроверенный или некорректный остаток подписок"),
+                ):
+                    passed = d not in quality[key] and d not in quality["missing_or_duplicate_dates"]
+                    report["quality_checks"].append(dict(date=d, code=code, passed=passed,
+                        detail="Проверка агрегата пройдена" if passed else reason))
+        report["anomaly_events"] = []
+        report["anomaly_status"] = "offline_unavailable"
+    else:
+        report = load_live_report(report_date)
+        store = MemoryStore()
+        current = report["comparisons"]["day"]["current"]["quality"]
+        outcome = check_anomalies(report_date, store,
+                                  quality_ok=current["payments_ok"],
+                                  subscriptions_ok=current["subscriptions_ok"])
+        report["anomaly_events"] = store.events
+        report["anomaly_status"] = "checked" if outcome.quality_ok else "quality_failed"
+    report["quality_warnings"] = [
+        f'{c["date"]}: {c["detail"]}' for c in report["quality_checks"]
+        if not c["passed"] and c["code"] not in {"similar_charges", "session_order"}
+    ]
+    report["warnings"] = []
+    return {**periods, "business_report": report, "factor_analysis": report["factor_analysis"]}
 
 
-def run_report(report_date, period):
+def _print_report(result):
+    # Выводим уже сохранённый результат, в том числе новые предупреждения.
+    print(json.dumps(result["business_report"], ensure_ascii=False, indent=2, allow_nan=False))
+
+
+def run_report(report_date, period, input_path=None):
     run_id = start_run("report", report_date)
 
     try:
-        result = process_date(report_date, period)
+        result = process_date(report_date, period, input_path) if input_path else process_date(report_date, period)
         finish_run(run_id, factor_result=result.get("factor_analysis"),
-                       business_result=result.get("business_report"))
+                       business_result=result["business_report"])
         logger.info("Run %s completed", run_id)
-        return result
 
     except Exception as exc:
         fail_run(run_id, exc)
         logger.exception("Run %s failed", run_id)
         raise
+    _print_report(result)
+    return result
 
 
-def run_replay(start_date, end_date):
+def run_replay(start_date, end_date, input_path=None):
     if start_date > end_date:
         raise ValueError("Дата начала не может быть позже даты окончания")
     with replay_lock():
@@ -82,19 +129,20 @@ def run_replay(start_date, end_date):
 
         run_id = start_run("replay", report_date)
         try:
-            result = process_date(report_date, "day")
+            result = process_date(report_date, "day", input_path) if input_path else process_date(report_date, "day")
             complete_replay(run_id, report_date, factor_result=result.get("factor_analysis"),
-                       business_result=result.get("business_report"))
+                       business_result=result["business_report"])
         except Exception as exc:
             fail_run(run_id, exc)
             logger.exception("Run %s failed", run_id)
             raise
 
         logger.info("Run %s completed", run_id)
+        _print_report(result)
         return report_date
 
 
-def run_backfill(start_date, end_date, period):
+def run_backfill(start_date, end_date, period, input_path=None):
     if start_date > end_date:
         raise ValueError("Дата начала не может быть позже даты окончания")
 
@@ -104,9 +152,9 @@ def run_backfill(start_date, end_date, period):
         run_id = start_run("backfill", current_date)
 
         try:
-            result = process_date(current_date, period)
+            result = process_date(current_date, period, input_path) if input_path else process_date(current_date, period)
             finish_run(run_id, factor_result=result.get("factor_analysis"),
-                       business_result=result.get("business_report"))
+                       business_result=result["business_report"])
             logger.info("Run %s completed", run_id)
 
         except Exception as exc:
@@ -114,6 +162,7 @@ def run_backfill(start_date, end_date, period):
             logger.exception("Run %s failed", run_id)
             raise
 
+        _print_report(result)
         current_date += timedelta(days=1)
 
 
@@ -184,6 +233,10 @@ def build_parser(settings=None):
         default="day",
     )
 
+    for command_parser in (report_parser, replay_parser, backfill_parser):
+        command_parser.add_argument("--input", type=Path,
+                                    help="Локальные дневные агрегаты JSON; без сети")
+
     factor_parser = subparsers.add_parser(
         "factor", help="Факторный анализ по переданным недельным агрегатам",
     )
@@ -199,7 +252,7 @@ def build_parser(settings=None):
     source = analytics_parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--input", type=Path)
     source.add_argument("--live", action="store_true")
-    analytics_parser.add_argument("--confirmed", action="store_true", help="Полнота выгрузки подтверждена внешней проверкой")
+    analytics_parser.add_argument("--confirmed", action="store_true", help="Устаревший ключ; автоматические проверки не отключаются")
     analytics_parser.add_argument("--save", action="store_true",
                                   help="Сохранить офлайн-расчёт в локальной SQLite")
 
@@ -245,12 +298,12 @@ def main():
         return
 
     if args.command == "report":
-        run_report(args.date, args.period)
+        run_report(args.date, args.period, args.input)
         return
 
     if args.command == "replay":
         try:
-            run_replay(args.start, args.end)
+            run_replay(args.start, args.end, args.input)
         except ReplayBusyError as exc:
             logger.error("%s", exc)
             parser.exit(1, f"{exc}\n")
@@ -261,6 +314,7 @@ def main():
             args.start,
             args.end,
             args.period,
+            args.input,
         )
 
 

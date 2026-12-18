@@ -103,6 +103,7 @@ class MemoryStore:
 
     def __init__(self) -> None:
         self._rows: dict[tuple[str, date], IncidentDay] = {}
+        self.events = []
 
     def get(self, rule: str, day: date) -> IncidentDay | None:
         return self._rows.get((rule, day))
@@ -167,6 +168,8 @@ def evaluate(
     baseline: list[DayFacts],
     quality_ok: bool,
     store: MemoryStore | SqliteStore,
+    *,
+    allowed_rules=RULES,
 ) -> list[str]:
     """Проверить сутки и вернуть только новые предупреждения."""
     if not quality_ok or not facts.payments:
@@ -174,7 +177,7 @@ def evaluate(
 
     baseline = [row for row in baseline if row.payments]
     warnings = []
-    for rule in RULES:
+    for rule in allowed_rules:
         value = getattr(facts, rule)
         history = [getattr(row, rule) for row in baseline]
         usual = _usual(history)
@@ -189,6 +192,17 @@ def evaluate(
             fired = value > threshold
 
         reason = _reason(rule, facts, value, usual, threshold) if fired else ""
+        if fired and isinstance(store, MemoryStore):
+            event = {
+                "data_date": day.isoformat(), "rule": rule,
+                "value": float(value), "threshold": float(threshold),
+                "baseline": float(usual), "detail": reason,
+            }
+            if rule == "cancellations" and facts.channels and value:
+                largest = max(facts.channels.values())
+                event["leading_channels"] = sorted(k for k, v in facts.channels.items() if v == largest)
+                event["leading_channel_share"] = largest / value
+            store.events.append(event)
         message = _incident(rule, fired, day, store, reason)
         if message is not None:
             warnings.append(message)
@@ -359,16 +373,17 @@ def count_alerts(start: date, end: date) -> int:
     return alerts
 
 
-def run_report(report_date: date, store: MemoryStore | SqliteStore | None = None) -> AnomalyRun:
+def run_report(report_date: date, store: MemoryStore | SqliteStore | None = None, *, quality_ok=None, subscriptions_ok=True) -> AnomalyRun:
     """Правила за сутки перед утренним отчётом."""
     data_day = report_date - timedelta(days=1)
-    if not day_quality_ok(data_day):
+    if not (day_quality_ok(data_day) if quality_ok is None else quality_ok):
         return AnomalyRun(data_day, False, [])
     facts, baseline = load_facts(data_day)
     if facts is None:
         return AnomalyRun(data_day, False, [])
     box = store if store is not None else SqliteStore()
-    warnings = evaluate(data_day, facts, baseline, True, box)
+    warnings = evaluate(data_day, facts, baseline, True, box,
+                        allowed_rules=RULES if subscriptions_ok else ("revenue", "failed_share"))
     return AnomalyRun(data_day, True, warnings)
 
 

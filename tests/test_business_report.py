@@ -39,7 +39,8 @@ class TestBusinessReport(unittest.TestCase):
         self.assertEqual(current["average_active"], 1000)
         self.assertAlmostEqual(current["payment_frequency"], 0.14)
         self.assertEqual(current["average_payment"], 300)
-        self.assertAlmostEqual(current["failure_rate"], 0.125)
+        self.assertAlmostEqual(current["decline_rate"], 0.10)
+        self.assertAlmostEqual(current["refund_rate"], 4 / 144)
         self.assertIsNone(current["churn_rate"])
         self.assertIsNone(current["sessions_per_100"])
         factor = report["factor_analysis"]
@@ -85,10 +86,11 @@ class TestBusinessReport(unittest.TestCase):
 
     def test_zero_success_and_real_attempts(self):
         rows = sample()
-        rows[-1].update(successful=0, revenue_minor=0)
+        rows[-1].update(successful=0, revenue_minor=0, failed=rows[-1]["attempts"], refunded=0)
         metrics = self.calculate(rows)["comparisons"]["day"]["current"]["metrics"]
         self.assertEqual(metrics["revenue"], 0)
-        self.assertEqual(metrics["failure_rate"], 1)
+        self.assertEqual(metrics["decline_rate"], 1)
+        self.assertIsNone(metrics["refund_rate"])
         self.assertEqual(metrics["payment_frequency"], 0)
         self.assertIsNone(metrics["average_payment"])
 

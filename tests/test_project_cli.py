@@ -18,6 +18,8 @@ class TestProjectCLI(unittest.TestCase):
                if not key.startswith("PRIME_")}
         env.update(settings)
         env["PYTHONIOENCODING"] = "utf-8"
+        if args[0] in {"report", "replay", "backfill"}:
+            args += ("--input", str(Path(__file__).resolve().parent / "fixtures" / "business_example.json"))
         return subprocess.run(
             [sys.executable, "-m", "prime.project_cli", *args],
             cwd=self.root, capture_output=True, text=True,
@@ -46,6 +48,8 @@ class TestProjectCLI(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.rows('SELECT report_date FROM processed_days ORDER BY report_date'), [('2026-08-24',), ('2026-08-25',)])
         self.assertEqual(self.rows('SELECT COUNT(*) FROM runs'), [(2,)])
+        self.assertEqual(self.rows('SELECT COUNT(*) FROM business_results'), [(2,)])
+        self.assertEqual(self.rows('SELECT COUNT(*) FROM factor_results'), [(2,)])
 
     def test_backfill(self):
         result = self.run_cli('backfill', '--start', '2026-08-24', '--end', '2026-08-26')

@@ -7,7 +7,9 @@
       "revenue_minor": 660000,
       "active_end": 970,
       "payments_ok": true,
-      "subscriptions_ok": true
+      "subscriptions_ok": true,
+      "refunded": 1,
+      "failed": 0
     },
     {
       "date": "2026-05-26",
@@ -16,7 +18,9 @@
       "revenue_minor": 660000,
       "active_end": 980,
       "payments_ok": true,
-      "subscriptions_ok": true
+      "subscriptions_ok": true,
+      "refunded": 1,
+      "failed": 0
     },
     {
       "date": "2026-05-27",
@@ -25,7 +29,9 @@
       "revenue_minor": 660000,
       "active_end": 990,
       "payments_ok": true,
-      "subscriptions_ok": true
+      "subscriptions_ok": true,
+      "refunded": 0,
+      "failed": 1
     },
     {
       "date": "2026-05-28",
@@ -34,7 +40,9 @@
       "revenue_minor": 630000,
       "active_end": 1000,
       "payments_ok": true,
-      "subscriptions_ok": true
+      "subscriptions_ok": true,
+      "refunded": 0,
+      "failed": 2
     },
     {
       "date": "2026-05-29",
@@ -43,7 +51,9 @@
       "revenue_minor": 630000,
       "active_end": 1010,
       "payments_ok": true,
-      "subscriptions_ok": true
+      "subscriptions_ok": true,
+      "refunded": 0,
+      "failed": 2
     },
     {
       "date": "2026-05-30",
@@ -52,7 +62,9 @@
       "revenue_minor": 630000,
       "active_end": 1020,
       "payments_ok": true,
-      "subscriptions_ok": true
+      "subscriptions_ok": true,
+      "refunded": 0,
+      "failed": 2
     },
     {
       "date": "2026-05-31",
@@ -61,7 +73,9 @@
       "revenue_minor": 630000,
       "active_end": 1030,
       "payments_ok": true,
-      "subscriptions_ok": true
+      "subscriptions_ok": true,
+      "refunded": 0,
+      "failed": 1
     },
     {
       "date": "2026-06-01",
@@ -70,7 +84,9 @@
       "revenue_minor": 600000,
       "active_end": 970,
       "payments_ok": true,
-      "subscriptions_ok": true
+      "subscriptions_ok": true,
+      "refunded": 3,
+      "failed": 0
     },
     {
       "date": "2026-06-02",
@@ -79,7 +95,9 @@
       "revenue_minor": 600000,
       "active_end": 980,
       "payments_ok": true,
-      "subscriptions_ok": true
+      "subscriptions_ok": true,
+      "refunded": 1,
+      "failed": 2
     },
     {
       "date": "2026-06-03",
@@ -88,7 +106,9 @@
       "revenue_minor": 600000,
       "active_end": 990,
       "payments_ok": true,
-      "subscriptions_ok": true
+      "subscriptions_ok": true,
+      "refunded": 0,
+      "failed": 3
     },
     {
       "date": "2026-06-04",
@@ -97,7 +117,9 @@
       "revenue_minor": 600000,
       "active_end": 1000,
       "payments_ok": true,
-      "subscriptions_ok": true
+      "subscriptions_ok": true,
+      "refunded": 0,
+      "failed": 3
     },
     {
       "date": "2026-06-05",
@@ -106,7 +128,9 @@
       "revenue_minor": 600000,
       "active_end": 1010,
       "payments_ok": true,
-      "subscriptions_ok": true
+      "subscriptions_ok": true,
+      "refunded": 0,
+      "failed": 3
     },
     {
       "date": "2026-06-06",
@@ -115,7 +139,9 @@
       "revenue_minor": 600000,
       "active_end": 1020,
       "payments_ok": true,
-      "subscriptions_ok": true
+      "subscriptions_ok": true,
+      "refunded": 0,
+      "failed": 3
     },
     {
       "date": "2026-06-07",
@@ -124,7 +150,9 @@
       "revenue_minor": 600000,
       "active_end": 1030,
       "payments_ok": true,
-      "subscriptions_ok": true
+      "subscriptions_ok": true,
+      "refunded": 0,
+      "failed": 2
     }
   ],
   "inflation_rows": []

@@ -28,8 +28,11 @@ class TestProjectState(unittest.TestCase):
         end = date(2026, 8, 25)
         self.assertEqual(state.next_unprocessed_date(start, end), start)
         state.mark_processed(start)
-        self.assertEqual(state.next_unprocessed_date(start, end), end)
-        state.mark_processed(end)
+        self.assertEqual(state.next_unprocessed_date(start, end), start)
+        for day in (start, end):
+            result = {"report_date": day.isoformat(), "status": "unavailable"}
+            state.complete_replay(state.start_run("replay", day), day,
+                                  business_result={"report_date": day.isoformat(), "factor_analysis": result})
         self.assertIsNone(state.next_unprocessed_date(start, end))
 
     def test_successful_run(self):
