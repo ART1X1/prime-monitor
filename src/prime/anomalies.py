@@ -34,7 +34,7 @@ PAYMENTS_SQL = text(
     """
     select (paid_at at time zone 'UTC')::date as day,
            count(*)::int as payments,
-           count(*) filter (where status = 'failed')::int as failed,
+           count(*) filter (where status <> 'success')::int as unsuccessful,
            coalesce(sum(amount) filter (where status = 'success'), 0) as revenue
     from prime.payments
     where paid_at >= :period_start
@@ -59,39 +59,36 @@ CANCELLATIONS_SQL = text(
 class DayFacts:
     cancellations: int
     payments: int | None
-    failed: int | None
+    unsuccessful: int | None
     revenue: Decimal | None
 
     @property
     def failed_share(self) -> Decimal | None:
+        """Неуспешные попытки / все попытки. Неуспешные — всё, что не success."""
         if not self.payments:
             return None
-        return Decimal(self.failed or 0) / Decimal(self.payments)
+        return Decimal(self.unsuccessful or 0) / Decimal(self.payments)
 
 
 @dataclass(frozen=True)
-class Incident:
+class IncidentDay:
     rule: str
-    opened_on: date
-    open: bool
+    day: date
+    fired: bool
+    warned: bool
 
 
 class MemoryStore:
-    """Память инцидентов для проверок без файла."""
+    """История инцидентов: отдельная запись на правило и дату."""
 
     def __init__(self) -> None:
-        self._rows: dict[str, Incident] = {}
+        self._rows: dict[tuple[str, date], IncidentDay] = {}
 
-    def get(self, rule: str) -> Incident | None:
-        return self._rows.get(rule)
+    def get(self, rule: str, day: date) -> IncidentDay | None:
+        return self._rows.get((rule, day))
 
-    def open(self, rule: str, day: date) -> None:
-        self._rows[rule] = Incident(rule=rule, opened_on=day, open=True)
-
-    def close(self, rule: str) -> None:
-        current = self._rows.get(rule)
-        if current is not None:
-            self._rows[rule] = Incident(current.rule, current.opened_on, open=False)
+    def save(self, rule: str, day: date, fired: bool, warned: bool) -> None:
+        self._rows[(rule, day)] = IncidentDay(rule, day, fired, warned)
 
 
 class SqliteStore:
@@ -101,38 +98,38 @@ class SqliteStore:
         with sqlite3.connect(path) as conn:
             conn.execute(
                 """
-                create table if not exists incidents (
-                    rule text primary key,
-                    opened_on text not null,
-                    open integer not null
+                create table if not exists incident_days (
+                    rule text not null,
+                    day text not null,
+                    fired integer not null,
+                    warned integer not null,
+                    primary key (rule, day)
                 )
                 """
             )
 
-    def get(self, rule: str) -> Incident | None:
+    def get(self, rule: str, day: date) -> IncidentDay | None:
         with sqlite3.connect(self._path) as conn:
             row = conn.execute(
-                "select rule, opened_on, open from incidents where rule = ?",
-                (rule,),
+                "select rule, day, fired, warned from incident_days where rule = ? and day = ?",
+                (rule, day.isoformat()),
             ).fetchone()
         if row is None:
             return None
-        return Incident(row[0], date.fromisoformat(row[1]), bool(row[2]))
+        return IncidentDay(row[0], date.fromisoformat(row[1]), bool(row[2]), bool(row[3]))
 
-    def open(self, rule: str, day: date) -> None:
+    def save(self, rule: str, day: date, fired: bool, warned: bool) -> None:
         with sqlite3.connect(self._path) as conn:
             conn.execute(
                 """
-                insert into incidents (rule, opened_on, open)
-                values (?, ?, 1)
-                on conflict(rule) do update set opened_on = excluded.opened_on, open = 1
+                insert into incident_days (rule, day, fired, warned)
+                values (?, ?, ?, ?)
+                on conflict(rule, day) do update set
+                    fired = excluded.fired,
+                    warned = incident_days.warned or excluded.warned
                 """,
-                (rule, day.isoformat()),
+                (rule, day.isoformat(), int(fired), int(warned)),
             )
-
-    def close(self, rule: str) -> None:
-        with sqlite3.connect(self._path) as conn:
-            conn.execute("update incidents set open = 0 where rule = ?", (rule,))
 
 
 def comparable_days(day: date, weeks: int = WEEKS) -> list[date]:
@@ -154,23 +151,24 @@ def evaluate(
     """Вернуть новые предупреждения. Повтор открытого инцидента не возвращается."""
     if not quality_ok:
         return []
-    fired = {
-        "cancellations": _above_usual(
-            facts.cancellations,
-            [item.cancellations for item in baseline],
+    checks = {
+        "cancellations": (
+            _above_usual(facts.cancellations, [item.cancellations for item in baseline]),
+            _reason("отмены подписок", facts.cancellations, [item.cancellations for item in baseline], above=True),
         ),
-        "revenue": _below_usual(
-            facts.revenue,
-            [item.revenue for item in baseline],
+        "revenue": (
+            _below_usual(facts.revenue, [item.revenue for item in baseline]),
+            _reason("выручка", facts.revenue, [item.revenue for item in baseline], above=False),
         ),
-        "failed_share": _above_usual(
-            facts.failed_share,
-            [item.failed_share for item in baseline],
+        "failed_share": (
+            _above_usual(facts.failed_share, [item.failed_share for item in baseline]),
+            _reason("доля неуспешных оплат", facts.failed_share, [item.failed_share for item in baseline], above=True),
         ),
     }
     warnings = []
     for rule in RULES:
-        message = _incident(rule, fired[rule], day, store)
+        fired, reason = checks[rule]
+        message = _incident(rule, fired, day, store, reason)
         if message is not None:
             warnings.append(message)
     return warnings
@@ -197,21 +195,37 @@ def _usual(baseline: list[Decimal | int | None]) -> Decimal | None:
     return Decimal(median(points))
 
 
+def _reason(name: str, value, baseline, *, above: bool) -> str:
+    usual = _usual(baseline)
+    if usual is None:
+        return name
+    threshold = usual * TIMES_USUAL if above else usual / TIMES_USUAL
+    sign = "×" if above else "/"
+    return (
+        f"{name}: {value} при пороге {threshold} "
+        f"(медиана того же дня недели {usual} {sign} {TIMES_USUAL})"
+    )
+
+
 def _incident(
     rule: str,
     fired: bool,
     day: date,
     store: MemoryStore | SqliteStore,
+    reason: str,
 ) -> str | None:
-    current = store.get(rule)
-    if fired:
-        if current is not None and current.open:
-            return None
-        store.open(rule, day)
-        return rule
-    if current is not None and current.open:
-        store.close(rule)
-    return None
+    already = store.get(rule, day)
+    if already is not None and already.warned:
+        return None
+    if not fired:
+        store.save(rule, day, False, False)
+        return None
+    previous = store.get(rule, day - timedelta(days=1))
+    if previous is not None and previous.fired:
+        store.save(rule, day, True, False)
+        return None
+    store.save(rule, day, True, True)
+    return reason
 
 
 def day_quality_ok(day: date) -> bool:
@@ -253,13 +267,13 @@ def _facts(day: date, payments: dict, cancellations: dict) -> DayFacts:
         return DayFacts(
             cancellations=cancellations.get(day, 0),
             payments=None,
-            failed=None,
+            unsuccessful=None,
             revenue=None,
         )
     return DayFacts(
         cancellations=cancellations.get(day, 0),
         payments=int(row["payments"]),
-        failed=int(row["failed"]),
+        unsuccessful=int(row["unsuccessful"]),
         revenue=Decimal(str(row["revenue"])),
     )
 
@@ -269,6 +283,62 @@ class AnomalyRun:
     data_day: date
     quality_ok: bool
     warnings: list[str]
+
+
+def count_alerts(start: date, end: date) -> int:
+    """Сколько новых предупреждений за [start, end).
+
+    Один запрос к базе на весь интервал. День без платежей или тоньше
+    половины обычного объёма не запускает правила. Порог тот же, трёхкратный.
+    """
+    lookback = start - timedelta(days=WEEKS * 7)
+    facts_by_day = _facts_between(lookback, end)
+    store = MemoryStore()
+    alerts = 0
+    day = start
+    while day < end:
+        facts = facts_by_day.get(day, DayFacts(0, None, None, None))
+        baseline = [
+            facts_by_day.get(item, DayFacts(0, None, None, None))
+            for item in comparable_days(day)
+        ]
+        alerts += len(evaluate(day, facts, baseline, _series_quality(day, facts_by_day), store))
+        day += timedelta(days=1)
+    return alerts
+
+
+def _facts_between(start: date, end: date) -> dict[date, DayFacts]:
+    period_start, period_end = period_bounds(start, end)
+    params = {"period_start": period_start, "period_end": period_end}
+    engine = get_engine()
+    with engine.connect() as conn:
+        conn.execute(SET_UTC_SQL)
+        payments = {
+            row["day"]: row
+            for row in conn.execute(PAYMENTS_SQL, params).mappings()
+        }
+        cancellations = {
+            row["day"]: int(row["cancellations"])
+            for row in conn.execute(CANCELLATIONS_SQL, params).mappings()
+        }
+    days = set(payments) | set(cancellations)
+    return {day: _facts(day, payments, cancellations) for day in days}
+
+
+def _series_quality(day: date, facts_by_day: dict[date, DayFacts]) -> bool:
+    facts = facts_by_day.get(day)
+    if facts is None or facts.payments is None:
+        return False
+    earlier = [
+        item.payments
+        for offset in range(1, 29)
+        if (item := facts_by_day.get(day - timedelta(days=offset))) is not None
+        and item.payments is not None
+    ]
+    if len(earlier) < 7:
+        return True
+    usual = Decimal(median(earlier))
+    return Decimal(facts.payments) > usual / 2
 
 
 def run_report(report_date: date, store: MemoryStore | SqliteStore | None = None) -> AnomalyRun:
@@ -301,9 +371,16 @@ def configure_log(path: Path = LOG_PATH) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Правила аномалий за сутки перед датой отчёта.")
-    parser.add_argument("--date", required=True, type=_parse_day, help="дата отчёта, UTC")
+    parser.add_argument("--date", type=_parse_day, help="дата отчёта, UTC")
+    parser.add_argument("--scan-from", type=_parse_day, help="первый день прогона истории, UTC")
+    parser.add_argument("--scan-to", type=_parse_day, help="день после последнего, UTC")
     args = parser.parse_args(argv)
     configure_log()
+    if args.scan_from and args.scan_to:
+        print(f"alerts={count_alerts(args.scan_from, args.scan_to)}")
+        return 0
+    if args.date is None:
+        parser.error("нужна --date или пара --scan-from и --scan-to")
     print(f"report_date={args.date.isoformat()}")
     try:
         result = run_report(args.date)

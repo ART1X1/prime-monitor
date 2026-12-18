@@ -4,7 +4,7 @@ from datetime import date
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from prime.live_source import read_daily
+from prime.live_source import load_windows, read_daily
 
 
 class TestLiveSource(unittest.TestCase):
@@ -25,3 +25,9 @@ class TestLiveSource(unittest.TestCase):
             self.assertEqual((row['attempts'],row['successful'],row['revenue_minor'],row['active_end'],row['sessions']), (2,1,9999,1,12))
             self.assertTrue(row['payments_ok'])
             self.assertFalse(read_daily(*args)[0]['payments_ok'])
+
+    def test_inflation_months_are_loaded_besides_two_weeks(self):
+        windows = load_windows(date(2026, 8, 13))
+        self.assertEqual(windows[0], (date(2026, 7, 30), date(2026, 8, 13)))
+        self.assertIn((date(2025, 7, 1), date(2025, 8, 1)), windows)
+        self.assertIn((date(2026, 7, 1), date(2026, 8, 1)), windows)

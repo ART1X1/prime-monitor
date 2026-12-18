@@ -1,8 +1,8 @@
 """Инфляция Росстата через выгрузку Банка России.
 
 Отчёт за дату D смотрит сутки D−1 по UTC, как загрузка платежей.
-Берётся последний месячный выпуск, который к дате отчёта уже опубликован:
-Росстат выпускает индекс за месяц 15-го числа следующего месяца.
+Берётся последний месячный выпуск, который к дате отчёта уже опубликован.
+Дата публикации берётся из календаря выпусков Росстата, а не из формулы.
 Сегодняшняя цифра, вышедшая позже, не используется.
 
 Если к дню отчёта ещё нет года платежей (история с 6 января 2025),
@@ -12,6 +12,7 @@
 
 import argparse
 import io
+import json
 import logging
 import time
 import urllib.error
@@ -26,8 +27,8 @@ from xml.etree import ElementTree as ET
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 LOG_PATH = PROJECT_ROOT / "data" / "prime.log"
 FIRST_PAYMENT_DAY = date(2025, 1, 6)
-PUBLICATION_DAY = 15
 CBR_INFLATION_URL = "https://www.cbr.ru/Queries/UniDbQuery/DownloadExcel/132934"
+RELEASES_PATH = Path(__file__).with_name("cpi_releases.json")
 ATTEMPTS = 3
 TIMEOUT_SECONDS = 15
 NS = {"x": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
@@ -51,6 +52,11 @@ class InflationReport:
     role: str
     note: str
 
+    def as_rows(self) -> list[dict]:
+        if self.release is None:
+            return []
+        return [_release_row(self.release)]
+
 
 class InflationError(Exception):
     """Запрос или разбор ответа Банка России не удался."""
@@ -63,6 +69,7 @@ def load_inflation(
     attempts: int = ATTEMPTS,
     timeout: float = TIMEOUT_SECONDS,
     pause=time.sleep,
+    publications: dict[str, str] | None = None,
 ) -> InflationReport:
     """Вернуть инфляцию, известную на дату отчёта.
 
@@ -72,7 +79,7 @@ def load_inflation(
     data_day = report_date - timedelta(days=1)
     try:
         body = _fetch(report_date, get=get, attempts=attempts, timeout=timeout, pause=pause)
-        chosen = latest_published(parse_inflation(body), report_date)
+        chosen = latest_published(parse_inflation(body, publications), report_date)
     except InflationError as exc:
         logger.error("Инфляция не получена: %s", exc.__class__.__name__)
         return InflationReport(
@@ -112,11 +119,13 @@ def enough_payment_history(data_day: date) -> bool:
     return _year_earlier(data_day) >= FIRST_PAYMENT_DAY
 
 
-def publication_date(month: date) -> date:
-    """15-е число месяца, следующего за месяцем индекса."""
-    if month.month == 12:
-        return date(month.year + 1, 1, PUBLICATION_DAY)
-    return date(month.year, month.month + 1, PUBLICATION_DAY)
+def load_publication_dates(path: Path = RELEASES_PATH) -> dict[date, date]:
+    """Даты выпусков Росстата: месяц индекса -> день публикации."""
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    return {
+        date.fromisoformat(f"{month}-01"): date.fromisoformat(published)
+        for month, published in raw.items()
+    }
 
 
 def latest_published(rows: list[Release], report_date: date) -> Release | None:
@@ -127,7 +136,10 @@ def latest_published(rows: list[Release], report_date: date) -> Release | None:
     return max(known, key=lambda row: row.month)
 
 
-def parse_inflation(blob: bytes) -> list[Release]:
+def parse_inflation(
+    blob: bytes,
+    publications: dict[str, str] | None = None,
+) -> list[Release]:
     """Прочитать колонку «Инфляция, % г/г» из книги Банка России."""
     try:
         book = zipfile.ZipFile(io.BytesIO(blob))
@@ -149,6 +161,7 @@ def parse_inflation(blob: bytes) -> list[Release]:
     header = table[0]
     date_column = _column_named(header, "Дата")
     value_column = _column_named(header, "Инфляция, % г/г")
+    known = _publication_map(publications)
     releases = []
     for cells in table[1:]:
         label = cells.get(date_column, "")
@@ -156,16 +169,53 @@ def parse_inflation(blob: bytes) -> list[Release]:
         if not label or not raw_value:
             continue
         month = _month_label(label)
-        if month is None:
+        published = None if month is None else known.get(month)
+        if month is None or published is None:
             continue
         releases.append(
             Release(
                 month=month,
                 yoy_percent=Decimal(raw_value),
-                published_on=publication_date(month),
+                published_on=published,
             )
         )
     return releases
+
+
+def _publication_map(publications: dict[str, str] | None) -> dict[date, date]:
+    if publications is None:
+        return load_publication_dates()
+    return {
+        date.fromisoformat(f"{month}-01"): date.fromisoformat(published)
+        for month, published in publications.items()
+    }
+
+
+def as_inflation_rows(value) -> list[dict]:
+    """Строки, которые принимает inflation_analysis."""
+    if value is None:
+        return []
+    if hasattr(value, "as_rows"):
+        return value.as_rows()
+    if hasattr(value, "published_on"):
+        return [_release_row(value)]
+    if isinstance(value, dict):
+        return [value]
+    rows = []
+    for item in value:
+        if isinstance(item, dict):
+            rows.append(item)
+        elif hasattr(item, "published_on"):
+            rows.append(_release_row(item))
+    return rows
+
+
+def _release_row(release: Release) -> dict:
+    return {
+        "month": release.month.strftime("%Y-%m"),
+        "inflation_pct": format(release.yoy_percent, "f"),
+        "published_at": release.published_on.isoformat(),
+    }
 
 
 def _fetch(report_date: date, *, get, attempts: int, timeout: float, pause) -> bytes:
