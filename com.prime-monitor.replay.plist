@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.prime-monitor.replay</string>
+
+    <!-- Один запуск replay в 09:00 по местному времени Mac. -->
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>9</integer>
+        <key>Minute</key>
+        <integer>0</integer>
+    </dict>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/sh</string>
+        <string>-c</string>
+        <string><![CDATA[
+set -eu
+umask 077
+/bin/mkdir -p "$HOME/Library/Logs"
+exec >> "$HOME/Library/Logs/prime-monitor-replay.log" 2>&1
+/bin/date '+[%Y-%m-%d %H:%M:%S] prime replay'
+cd "$HOME/work/prime-monitor"
+if [ ! -x .venv/bin/python ]; then
+    echo "В папке проекта нужно выполнить uv sync --locked"
+    exit 1
+fi
+exec .venv/bin/python -m prime.project_cli replay
+]]></string>
+    </array>
+</dict>
+</plist>
