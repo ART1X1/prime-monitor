@@ -15,12 +15,41 @@ from math import isfinite
 from .payment_metrics import average_payment
 
 
+def _coerce_rows(inflation_rows):
+    """Принять словарь, список или результат inflation.load_inflation."""
+    if inflation_rows is None:
+        return []
+    if hasattr(inflation_rows, "as_rows"):
+        return inflation_rows.as_rows()
+    if isinstance(inflation_rows, dict):
+        return [inflation_rows]
+    if hasattr(inflation_rows, "published_on"):
+        return [_release_dict(inflation_rows)]
+    rows = []
+    for item in inflation_rows:
+        if isinstance(item, dict):
+            rows.append(item)
+        elif hasattr(item, "published_on"):
+            rows.append(_release_dict(item))
+    return rows
+
+
+def _release_dict(release):
+    month = release.month
+    published = release.published_on
+    percent = getattr(release, "yoy_percent")
+    return {
+        "month": month.strftime("%Y-%m"),
+        "inflation_pct": format(percent, "f"),
+        "published_at": published.isoformat(),
+    }
+
+
 def latest_inflation(inflation_rows, report_date):
     """Для утреннего отчёта брать только публикации до дня отчёта."""
     latest = None
-    if isinstance(inflation_rows, dict):
-        inflation_rows = [inflation_rows]
-    for row in inflation_rows or []:
+    inflation_rows = _coerce_rows(inflation_rows)
+    for row in inflation_rows:
         try:
             month = date.fromisoformat(str(row["month"])[:7] + "-01")
             published = date.fromisoformat(str(row["published_at"])[:10])

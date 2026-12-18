@@ -1,17 +1,14 @@
 """Инфляция Росстата через выгрузку Банка России.
 
-Отчёт за дату D смотрит сутки D−1 по UTC, как загрузка платежей.
-Берётся последний месячный выпуск, который к дате отчёта уже опубликован:
-Росстат выпускает индекс за месяц 15-го числа следующего месяца.
-Сегодняшняя цифра, вышедшая позже, не используется.
-
-Если к дню отчёта ещё нет года платежей (история с 6 января 2025),
-инфляция остаётся справкой, а не сравнением со средним платежом.
-Сбой запроса пишется в журнал и не роняет отчёт.
+Для утреннего отчёта за дату D учитываем выпуски по D−1 включительно.
+Дата выхода берётся из календаря публикаций. Для сравнения проверяем,
+могли ли в базе накопиться два полных месяца с разницей в год.
+Фактическую полноту платежей за оба месяца проверяет inflation_analysis.
 """
 
 import argparse
 import io
+import json
 import logging
 import time
 import urllib.error
@@ -19,15 +16,15 @@ import urllib.request
 import zipfile
 from dataclasses import dataclass
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 LOG_PATH = PROJECT_ROOT / "data" / "prime.log"
 FIRST_PAYMENT_DAY = date(2025, 1, 6)
-PUBLICATION_DAY = 15
 CBR_INFLATION_URL = "https://www.cbr.ru/Queries/UniDbQuery/DownloadExcel/132934"
+RELEASES_PATH = Path(__file__).with_name("cpi_releases.json")
 ATTEMPTS = 3
 TIMEOUT_SECONDS = 15
 NS = {"x": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
@@ -51,6 +48,11 @@ class InflationReport:
     role: str
     note: str
 
+    def as_rows(self) -> list[dict]:
+        if self.release is None:
+            return []
+        return [_release_row(self.release)]
+
 
 class InflationError(Exception):
     """Запрос или разбор ответа Банка России не удался."""
@@ -63,18 +65,16 @@ def load_inflation(
     attempts: int = ATTEMPTS,
     timeout: float = TIMEOUT_SECONDS,
     pause=time.sleep,
+    publications: dict[str, str] | None = None,
 ) -> InflationReport:
-    """Вернуть инфляцию, известную на дату отчёта.
-
-    При сбое API результат с ``available=False`` и пометкой,
-    что внешние данные не получены. Исключение наружу не летит.
-    """
+    """Последний выпуск, известный до начала дня отчёта."""
     data_day = report_date - timedelta(days=1)
     try:
-        body = _fetch(report_date, get=get, attempts=attempts, timeout=timeout, pause=pause)
-        chosen = latest_published(parse_inflation(body), report_date)
+        body = _fetch(data_day, get=get, attempts=attempts, timeout=timeout, pause=pause)
+        rows = parse_inflation(body, publications, through=data_day)
+        chosen = latest_published(rows, data_day)
     except InflationError as exc:
-        logger.error("Инфляция не получена: %s", exc.__class__.__name__)
+        logger.error("Инфляция не получена: %s", exc)
         return InflationReport(
             report_date=report_date,
             data_day=data_day,
@@ -90,13 +90,16 @@ def load_inflation(
             available=True,
             release=None,
             role="reference",
-            note="К дате отчёта выпуск инфляции ещё не опубликован. Это справка.",
+            note="В выгрузке нет выпуска с подтверждённой датой до дня отчёта.",
         )
-    role = "comparison" if enough_payment_history(data_day) else "reference"
-    if role == "comparison":
-        note = "Можно сравнить с ростом среднего платежа за год."
+    if enough_payment_history(chosen.month):
+        role = "comparison"
+        current = chosen.month.strftime("%m.%Y")
+        previous = _year_earlier(chosen.month).strftime("%m.%Y")
+        note = f"Для сравнения нужны полные данные о платежах за {current} и {previous}."
     else:
-        note = "За год среднего платежа данных мало. Инфляция остаётся справкой."
+        role = "reference"
+        note = "За тот же месяц годом ранее нет полной истории платежей. Годовая инфляция указана для справки."
     return InflationReport(
         report_date=report_date,
         data_day=data_day,
@@ -108,31 +111,57 @@ def load_inflation(
 
 
 def enough_payment_history(data_day: date) -> bool:
-    """Год назад от суток отчёта уже есть платежи в учебной базе."""
-    return _year_earlier(data_day) >= FIRST_PAYMENT_DAY
+    """Есть ли в учебной базе начало такого же месяца годом ранее?"""
+    month_start = data_day.replace(day=1)
+    return _year_earlier(month_start) >= FIRST_PAYMENT_DAY
 
 
-def publication_date(month: date) -> date:
-    """15-е число месяца, следующего за месяцем индекса."""
-    if month.month == 12:
-        return date(month.year + 1, 1, PUBLICATION_DAY)
-    return date(month.year, month.month + 1, PUBLICATION_DAY)
+def _read_dates(raw):
+    if not isinstance(raw, dict) or not raw:
+        raise InflationError("нет дат публикации инфляции")
+
+    dates = {}
+    for label, published in raw.items():
+        try:
+            month = date.fromisoformat(f"{label}-01")
+            day = date.fromisoformat(published)
+        except (TypeError, ValueError) as exc:
+            raise InflationError("неверная дата в календаре публикаций") from exc
+
+        if day.replace(day=1) <= month:
+            raise InflationError("дата публикации должна быть после месяца расчёта")
+        dates[month] = day
+    return dates
+
+
+def load_publication_dates(path: Path = RELEASES_PATH) -> dict[date, date]:
+    """Даты выхода месячных выпусков из локального календаря."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise InflationError("не удалось прочитать календарь публикаций") from exc
+    return _read_dates(raw)
 
 
 def latest_published(rows: list[Release], report_date: date) -> Release | None:
-    """Последний выпуск с датой публикации не позже даты отчёта."""
+    """Последний выпуск на указанную дату включительно. Утром передаём вчерашний день."""
     known = [row for row in rows if row.published_on <= report_date]
     if not known:
         return None
     return max(known, key=lambda row: row.month)
 
 
-def parse_inflation(blob: bytes) -> list[Release]:
+def parse_inflation(
+    blob: bytes,
+    publications: dict[str, str] | None = None,
+    *,
+    through: date | None = None,
+) -> list[Release]:
     """Прочитать колонку «Инфляция, % г/г» из книги Банка России."""
     try:
-        book = zipfile.ZipFile(io.BytesIO(blob))
-        sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
-    except (zipfile.BadZipFile, KeyError, ET.ParseError) as exc:
+        with zipfile.ZipFile(io.BytesIO(blob)) as book:
+            sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+    except (zipfile.BadZipFile, KeyError, ET.ParseError, TypeError, OSError, RuntimeError) as exc:
         raise InflationError("ответ Банка России не разобран") from exc
 
     table = []
@@ -149,23 +178,59 @@ def parse_inflation(blob: bytes) -> list[Release]:
     header = table[0]
     date_column = _column_named(header, "Дата")
     value_column = _column_named(header, "Инфляция, % г/г")
+    known = load_publication_dates() if publications is None else _read_dates(publications)
+    if through is not None:
+        known = {month: day for month, day in known.items() if day <= through}
+
     releases = []
     for cells in table[1:]:
         label = cells.get(date_column, "")
         raw_value = cells.get(value_column, "")
-        if not label or not raw_value:
+        month = _month_label(label.strip())
+        if month not in known:
             continue
-        month = _month_label(label)
-        if month is None:
-            continue
-        releases.append(
-            Release(
-                month=month,
-                yoy_percent=Decimal(raw_value),
-                published_on=publication_date(month),
-            )
-        )
+
+        try:
+            rate = Decimal(raw_value.strip().replace(",", "."))
+        except InvalidOperation as exc:
+            raise InflationError("не удалось прочитать значение инфляции") from exc
+        if not rate.is_finite() or rate <= -100:
+            raise InflationError("некорректное значение инфляции")
+
+        releases.append(Release(month=month, yoy_percent=rate, published_on=known[month]))
+
+    if through is not None and known:
+        latest_month = max(known)
+        if not any(row.month == latest_month for row in releases):
+            raise InflationError("в выгрузке нет последнего выпуска из календаря")
     return releases
+
+
+def as_inflation_rows(value) -> list[dict]:
+    """Строки, которые принимает inflation_analysis."""
+    if value is None:
+        return []
+    if hasattr(value, "as_rows"):
+        return value.as_rows()
+    if hasattr(value, "published_on"):
+        return [_release_row(value)]
+    if isinstance(value, dict):
+        return [value]
+    rows = []
+    for item in value:
+        if isinstance(item, dict):
+            rows.append(item)
+        elif hasattr(item, "published_on"):
+            rows.append(_release_row(item))
+    return rows
+
+
+def _release_row(release: Release) -> dict:
+    return {
+        "month": release.month.strftime("%Y-%m"),
+        "inflation_pct": format(release.yoy_percent, "f"),
+        "published_at": release.published_on.isoformat(),
+    }
 
 
 def _fetch(report_date: date, *, get, attempts: int, timeout: float, pause) -> bytes:
@@ -220,7 +285,7 @@ def _month_label(label: str) -> date | None:
         return None
     month = int(parts[0])
     year = int(parts[1])
-    if not 1 <= month <= 12:
+    if not 1 <= month <= 12 or not 1 <= year <= 9999:
         return None
     return date(year, month, 1)
 
@@ -259,8 +324,10 @@ def main(argv: list[str] | None = None) -> int:
     report = load_inflation(args.date)
     print(f"report_date={report.report_date.isoformat()}")
     print(f"data_day={report.data_day.isoformat()}")
-    if not report.available or report.release is None:
+    if not report.available:
         print("inflation=не получена")
+    elif report.release is None:
+        print("inflation=нет подтверждённого выпуска")
     else:
         release = report.release
         print(
