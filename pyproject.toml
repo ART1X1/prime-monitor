@@ -11,7 +11,11 @@ dependencies = [
     "psycopg[binary]>=3.2",
     "python-dotenv>=1.0",
     "sqlalchemy>=2.0",
+    "streamlit>=1.68.0",
 ]
+
+[project.scripts]
+prime = "prime.project_cli:main"
 
 [dependency-groups]
 dev = [

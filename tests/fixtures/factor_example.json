@@ -1,0 +1,18 @@
+{
+  "previous": {
+    "period_start": "2026-05-25",
+    "period_end": "2026-05-31",
+    "average_active": 10000,
+    "successful_payments": 2000,
+    "revenue": 550000,
+    "data_complete": true
+  },
+  "current": {
+    "period_start": "2026-06-01",
+    "period_end": "2026-06-07",
+    "average_active": 11000,
+    "successful_payments": 2100,
+    "revenue": 682500,
+    "data_complete": true
+  }
+}
