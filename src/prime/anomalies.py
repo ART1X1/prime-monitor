@@ -244,10 +244,12 @@ def _incident(
     if not fired:
         store.save(rule, day, False, False)
         return None
-    previous = store.get(rule, day - timedelta(days=1))
-    if previous is not None and previous.fired:
-        store.save(rule, day, True, False)
-        return None
+    # Даты могут запрашивать в любом порядке. Проверяем журнал уже обработанных дней.
+    for other_day in (day - timedelta(days=1), day + timedelta(days=1)):
+        neighbor = store.get(rule, other_day)
+        if neighbor is not None and neighbor.fired:
+            store.save(rule, day, True, False)
+            return None
     store.save(rule, day, True, True)
     return reason
 
