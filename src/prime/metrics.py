@@ -1,11 +1,21 @@
-"""Метрики подписки ПРАЙМ.
+"""Метрики подписки ПРАЙМ."""
 
-Пока всё на чистом Python: pandas начинается с темы 03. Функции здесь
-принимают список словарей — ровно то, что отдаёт база через fetchall()
-и что приходит из внешнего API.
-"""
+def revenue(payments):
+    """Сумма списаний."""
+    return sum(payment["amount"] for payment in payments)
 
 
-def revenue(payments: list[dict]) -> float:
-    """Выручка: сумма списаний."""
-    return sum(p["amount"] for p in payments)
+def revenue_for_period(days):
+    """Выручка в рублях, если есть платёжные данные за все дни периода."""
+    amounts = [day["revenue_minor"] for day in days]
+    if not amounts or None in amounts:
+        return None
+    return sum(amounts) / 100
+
+
+def average_active_base(days):
+    """Среднее число активных подписок на конец дня."""
+    subscriptions = [day["active_end"] for day in days]
+    if not subscriptions:
+        return None
+    return sum(subscriptions) / len(subscriptions)

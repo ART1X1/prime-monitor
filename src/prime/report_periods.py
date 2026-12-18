@@ -12,7 +12,7 @@ def get_report_periods(report_date, period):
         previous_start = previous_end
 
     elif period == "week":
-        current_end = report_date - timedelta(days=report_date.weekday() + 1)
+        current_end = report_date - timedelta(days=1)
         current_start = current_end - timedelta(days=6)
         previous_end = current_start - timedelta(days=1)
         previous_start = previous_end - timedelta(days=6)

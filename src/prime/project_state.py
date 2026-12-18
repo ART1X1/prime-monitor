@@ -1,6 +1,7 @@
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
 import sqlite3
+import json
 
 
 from .config import load_settings
@@ -72,6 +73,26 @@ def init_db():
             """
         )
 
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS factor_results (
+                report_date TEXT PRIMARY KEY,
+                payload TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS business_results (
+                report_date TEXT PRIMARY KEY,
+                payload TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+
 
 def utc_now():
     return datetime.now(timezone.utc).isoformat()
@@ -95,8 +116,108 @@ def start_run(mode, report_date=None):
         return cursor.lastrowid
 
 
-def finish_run(run_id):
+def _write_factor_analysis(conn, result, report_date):
+    if result.get("report_date") != report_date:
+        raise ValueError("Дата факторного анализа не совпадает с датой запуска")
+    if result.get("status") not in {"ok", "unavailable"}:
+        raise ValueError("Неизвестный статус факторного анализа")
+    conn.execute(
+        """
+        INSERT INTO factor_results (report_date, payload, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(report_date) DO UPDATE SET
+            payload = excluded.payload,
+            updated_at = excluded.updated_at
+        """,
+        (report_date, json.dumps(result, ensure_ascii=False, allow_nan=False), utc_now()),
+    )
+
+
+def save_factor_analysis(result):
+    """Сохранение результата отдельного офлайн-расчёта."""
+    report_date = date.fromisoformat(result["report_date"]).isoformat()
+    init_db()
     with closing(connect()) as conn, conn:
+        _write_factor_analysis(conn, result, report_date)
+
+
+def list_factor_dates():
+    init_db()
+    with closing(connect()) as conn:
+        return [row["report_date"] for row in conn.execute(
+            "SELECT report_date FROM factor_results ORDER BY report_date DESC"
+        )]
+
+
+def get_factor_analysis(report_date):
+    if isinstance(report_date, date):
+        report_date = report_date.isoformat()
+    init_db()
+    with closing(connect()) as conn:
+        row = conn.execute(
+            "SELECT payload FROM factor_results WHERE report_date = ?",
+            (report_date,),
+        ).fetchone()
+    return json.loads(row["payload"]) if row else None
+
+
+def _write_business_report(conn, result, report_date):
+    if result.get("report_date") != report_date:
+        raise ValueError("Дата бизнес-отчёта не совпадает с датой запуска")
+    factor = result["factor_analysis"]
+    _write_factor_analysis(conn, factor, report_date)
+    conn.execute(
+        """
+        INSERT INTO business_results (report_date, payload, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(report_date) DO UPDATE SET
+            payload = excluded.payload,
+            updated_at = excluded.updated_at
+        """,
+        (report_date, json.dumps(result, ensure_ascii=False, allow_nan=False), utc_now()),
+    )
+
+
+def save_business_report(result):
+    """Сохранить бизнес-отчёт и факторный анализ одной транзакцией."""
+    report_date = date.fromisoformat(result["report_date"]).isoformat()
+    init_db()
+    with closing(connect()) as conn, conn:
+        _write_business_report(conn, result, report_date)
+
+
+def list_business_dates():
+    init_db()
+    with closing(connect()) as conn:
+        return [row["report_date"] for row in conn.execute(
+            "SELECT report_date FROM business_results ORDER BY report_date DESC"
+        )]
+
+
+def get_business_report(report_date):
+    if isinstance(report_date, date):
+        report_date = report_date.isoformat()
+    init_db()
+    with closing(connect()) as conn:
+        row = conn.execute(
+            "SELECT payload FROM business_results WHERE report_date = ?", (report_date,),
+        ).fetchone()
+    return json.loads(row["payload"]) if row else None
+
+
+def finish_run(run_id, factor_result=None, business_result=None):
+    with closing(connect()) as conn, conn:
+        if factor_result is not None or business_result is not None:
+            row = conn.execute(
+                "SELECT report_date FROM runs WHERE run_id = ? AND status = 'running'",
+                (run_id,),
+            ).fetchone()
+            if row is None:
+                raise RuntimeError("Запуск не находится в состоянии running")
+            if business_result is not None:
+                _write_business_report(conn, business_result, row["report_date"])
+            else:
+                _write_factor_analysis(conn, factor_result, row["report_date"])
         conn.execute(
             """
             UPDATE runs
@@ -105,7 +226,6 @@ def finish_run(run_id):
             """,
             (utc_now(), "success", run_id),
         )
-
 
 def fail_run(run_id, error):
     with closing(connect()) as conn, conn:
@@ -134,10 +254,14 @@ def recover_interrupted_replays():
         return cursor.rowcount
 
 
-def complete_replay(run_id, report_date):
+def complete_replay(run_id, report_date, factor_result=None, business_result=None):
     """Отметка даты и успешный статус фиксируются вместе или не фиксируются вовсе."""
     finished_at = utc_now()
     with closing(connect()) as conn, conn:
+        if business_result is not None:
+            _write_business_report(conn, business_result, report_date.isoformat())
+        elif factor_result is not None:
+            _write_factor_analysis(conn, factor_result, report_date.isoformat())
         conn.execute(
             """
             INSERT INTO processed_days (report_date, processed_at)
