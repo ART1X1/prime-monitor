@@ -24,6 +24,12 @@ def fmt(value, digits=2, suffix=''):
     return 'Нет данных' if value is None else f'{float(value):,.{digits}f}'.replace(',', ' ').replace('.', ',') + suffix
 
 
+def money(value):
+    if value is None:
+        return 'Нет данных'
+    return fmt(value, 0 if float(value).is_integer() else 2, ' ₽')
+
+
 def style(fig, height=320):
     fig.update_layout(height=height, paper_bgcolor='white', plot_bgcolor='white',
                       font=dict(family='Arial, sans-serif', color=INK, size=13),
@@ -46,14 +52,14 @@ def comparison_chart(a, b, digits, scale, unit):
 
 
 def waterfall(result):
-    values = [float(result[k])/1000 for k in ('base_effect', 'frequency_effect', 'price_effect', 'total_change')]
+    values = [float(result[k]) for k in ('base_effect', 'frequency_effect', 'price_effect', 'total_change')]
     fig = go.Figure(go.Waterfall(x=['Активная база', 'Частота платежей', 'Средний платёж', 'Итого'],
         measure=['relative', 'relative', 'relative', 'total'], y=values[:3]+[0],
-        text=[('+' if v>0 else '')+fmt(v, 1) for v in values], textposition='outside',
+        text=[('+' if v>0 else '')+fmt(v, 2, ' ₽') for v in values], textposition='outside',
         increasing={'marker': {'color': BLUE}}, decreasing={'marker': {'color': PINK}},
         totals={'marker': {'color': INK}}, connector={'line': {'color': '#A9B9CC', 'dash': 'dot'}},
-        customdata=values, hovertemplate='%{x}: %{customdata:,.2f} тыс. ₽<extra></extra>'))
-    fig.update_yaxes(title='Изменение выручки, тыс. ₽'); fig.update_xaxes(tickangle=0); fig.update_traces(width=.45)
+        customdata=[fmt(v, 2, ' ₽') for v in values], hovertemplate='%{x}: %{customdata}<extra></extra>'))
+    fig.update_yaxes(title='Изменение выручки, ₽', tickformat=',.0f'); fig.update_xaxes(tickangle=0); fig.update_traces(width=.45)
     return style(fig, 410)
 
 
@@ -65,11 +71,11 @@ def factor_section(result, chart_key="factor_business"):
     st.caption(f"{result['previous_start']} — {result['previous_end']} / {result['current_start']} — {result['current_end']} · {result.get('source', 'Источник не указан')}")
     cols = st.columns(3)
     for col, label, key in zip(cols, ['Предыдущая выручка', 'Текущая выручка', 'Изменение'], ['previous_revenue','current_revenue','total_change']):
-        col.metric(label, fmt(float(result[key])/1e6, 2, ' млн ₽'), border=True)
+        col.metric(label, money(result[key]), border=True)
     st.plotly_chart(waterfall(result), use_container_width=True, key=chart_key)
     effects = {label: float(result[key]) for label,key in [('Активная база','base_effect'),('Частота платежей','frequency_effect'),('Средний платёж','price_effect')]}
     main = max(effects, key=lambda k: abs(effects[k]))
-    st.markdown(f"**Основной фактор изменения выручки: {main.lower()}.** Вклад составил {fmt(effects[main]/1000, 1, ' тыс. ₽')}.")
+    st.markdown(f"**Основной фактор изменения выручки: {main.lower()}.** Вклад составил {fmt(effects[main], 2, ' ₽')}.")
     negative = -sum(min(v,0) for v in effects.values())
     positive = sum(max(v,0) for v in effects.values())
     if negative and positive:
@@ -100,7 +106,7 @@ def business():
             delta = None if a is None or b is None else ((b-a)*100 if scale==100 else ((b/a-1)*100 if a else None))
             change = 'Нет сравнения' if delta is None else ('+' if delta>0 else '')+fmt(delta,2,' п.п.' if scale==100 else '%')
             bad = delta is not None and (delta>0 if key in ('churn_rate','failure_rate') else delta<0)
-            value = fmt(b/1e6,2,' млн ₽') if key=='revenue' and b is not None else fmt(b/1000,1,' тыс.') if key=='average_active' and b is not None else fmt(None if b is None else b*scale,digits,unit)
+            value = money(b) if key=='revenue' else fmt(b/1000,1,' тыс.') if key=='average_active' and b is not None else fmt(None if b is None else b*scale,digits,unit)
             col.markdown(f'<div class="prime-kpi"><div class="prime-label">{escape(label)}</div><div class="prime-value">{escape(value)}</div><div style="color:{PINK if bad else BLUE}">{escape(change)}</div></div>',unsafe_allow_html=True)
     st.subheader('Отток подписок')
     a,b = prev['metrics'].get('churn_rate'),cur['metrics'].get('churn_rate')
@@ -140,6 +146,9 @@ def business():
             history.append((d,None if v is None else v*scale))
         fig=go.Figure(go.Scatter(x=[x[0] for x in history],y=[x[1] for x in history],mode='lines+markers',line={'color':BLUE,'width':3},connectgaps=False))
         fig.update_yaxes(ticksuffix=unit)
+        if key == 'revenue':
+            fig.update_yaxes(tickformat=',.0f')
+            fig.update_traces(customdata=[fmt(v, 2, ' ₽') for _, v in history], hovertemplate='%{x}: %{customdata}<extra></extra>')
         st.plotly_chart(style(fig),use_container_width=True)
         st.caption('Только сохранённые отчёты того же источника; пропуски не заполняются.')
 
@@ -171,7 +180,7 @@ def technical(settings):
 
 def main():
     st.set_page_config(page_title='ПРАЙМ | Бизнес-мониторинг',layout='wide')
-    st.markdown('''<style>.block-container{max-width:1450px;padding-top:2rem} [data-testid="stMetric"]{background:white;border-radius:16px;padding:16px} [data-testid="stMetricValue"]{font-weight:700}  .prime-kpi{background:white;border-radius:16px;padding:18px;min-height:132px;margin-bottom:12px;box-sizing:border-box} .prime-label{font-size:14px;min-height:42px;color:#52677C} .prime-value{font-size:clamp(19px,2vw,30px);font-weight:750;color:#001A34;white-space:nowrap} @media print{.prime-kpi{break-inside:avoid}.block-container{max-width:100%;padding:0}} h1,h2,h3{letter-spacing:-.035em} [data-testid="stPlotlyChart"]{background:white;border-radius:16px;padding:8px}</style>''',unsafe_allow_html=True)
+    st.markdown('''<style>.block-container{max-width:1450px;padding-top:2rem} [data-testid="stMetric"]{background:white;border-radius:16px;padding:16px} [data-testid="stMetricValue"]{font-weight:700}  .prime-kpi{background:white;border-radius:16px;padding:18px;min-height:132px;margin-bottom:12px;box-sizing:border-box} .prime-label{font-size:14px;min-height:42px;color:#52677C} .prime-value{font-size:clamp(19px,2vw,30px);font-weight:750;color:#001A34;white-space:normal;overflow-wrap:anywhere} @media print{.prime-kpi{break-inside:avoid}.block-container{max-width:100%;padding:0}} h1,h2,h3{letter-spacing:-.035em} [data-testid="stPlotlyChart"]{background:white;border-radius:16px;padding:8px}</style>''',unsafe_allow_html=True)
     st.title('ПРАЙМ / Бизнес-мониторинг')
     st.caption('Аналитика подписочного бизнеса')
     try: settings=load_settings()
