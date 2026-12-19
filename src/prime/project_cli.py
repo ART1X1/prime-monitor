@@ -1,5 +1,6 @@
 import argparse
 import logging
+from time import perf_counter
 import json
 from pathlib import Path
 from datetime import date, timedelta
@@ -20,7 +21,7 @@ from .project_state import (
     save_business_report,
 )
 from .report_periods import get_report_periods
-from .project_logging import setup_logging
+from .project_logging import log_checks, log_saved, setup_logging
 
 logger = logging.getLogger("prime_monitor")
 
@@ -53,6 +54,7 @@ def process_date(report_date, period, input_path=None):
     print(format_period(periods))
     if input_path is not None:
         data = json.loads(Path(input_path).read_text(encoding="utf-8-sig"))
+        logger.info("Отчёт %s. Из файла загружено дневных строк %d", report_date, len(data["days"]))
         report = build_business_report(report_date, data["days"], data.get("inflation_rows"))
         report["source"] = report["factor_analysis"]["source"] = "offline_input"
         # Для агрегатов локального файла доступны проверки самих агрегатов,
@@ -78,9 +80,11 @@ def process_date(report_date, period, input_path=None):
         report = load_live_report(report_date)
         store = MemoryStore()
         current = report["comparisons"]["day"]["current"]["quality"]
+        started = perf_counter()
         outcome = check_anomalies(report_date, store,
                                   quality_ok=current["payments_ok"],
                                   subscriptions_ok=current["subscriptions_ok"])
+        logger.info("Отчёт %s. Проверка аномалий %.2f с", report_date, perf_counter() - started)
         report["anomaly_events"] = store.events
         report["anomaly_status"] = "checked" if outcome.quality_ok else "quality_failed"
     report["quality_warnings"] = [
@@ -88,6 +92,7 @@ def process_date(report_date, period, input_path=None):
         if not c["passed"] and c["code"] not in {"similar_charges", "session_order"}
     ]
     report["warnings"] = []
+    log_checks(report)
     return {**periods, "business_report": report, "factor_analysis": report["factor_analysis"]}
 
 
@@ -98,16 +103,17 @@ def _print_report(result):
 
 def run_report(report_date, period, input_path=None):
     run_id = start_run("report", report_date)
+    logger.info("Запуск %s (report), дата %s", run_id, report_date)
 
     try:
         result = process_date(report_date, period, input_path) if input_path else process_date(report_date, period)
         finish_run(run_id, factor_result=result.get("factor_analysis"),
                        business_result=result["business_report"])
-        logger.info("Run %s completed", run_id)
+        log_saved(run_id, "report", report_date, result)
 
     except Exception as exc:
         fail_run(run_id, exc)
-        logger.exception("Run %s failed", run_id)
+        logger.error("Ошибка запуска %s (report) за %s, тип %s", run_id, report_date, type(exc).__name__)
         raise
     _print_report(result)
     return result
@@ -128,16 +134,17 @@ def run_replay(start_date, end_date, input_path=None):
             return None
 
         run_id = start_run("replay", report_date)
+        logger.info("Запуск %s (replay), дата %s", run_id, report_date)
         try:
             result = process_date(report_date, "day", input_path) if input_path else process_date(report_date, "day")
             complete_replay(run_id, report_date, factor_result=result.get("factor_analysis"),
                        business_result=result["business_report"])
         except Exception as exc:
             fail_run(run_id, exc)
-            logger.exception("Run %s failed", run_id)
+            logger.error("Ошибка запуска %s (replay) за %s, тип %s", run_id, report_date, type(exc).__name__)
             raise
 
-        logger.info("Run %s completed", run_id)
+        log_saved(run_id, "replay", report_date, result)
         _print_report(result)
         return report_date
 
@@ -150,16 +157,17 @@ def run_backfill(start_date, end_date, period, input_path=None):
 
     while current_date <= end_date:
         run_id = start_run("backfill", current_date)
+        logger.info("Запуск %s (backfill), дата %s", run_id, current_date)
 
         try:
             result = process_date(current_date, period, input_path) if input_path else process_date(current_date, period)
             finish_run(run_id, factor_result=result.get("factor_analysis"),
                        business_result=result["business_report"])
-            logger.info("Run %s completed", run_id)
+            log_saved(run_id, "backfill", current_date, result)
 
         except Exception as exc:
             fail_run(run_id, exc)
-            logger.exception("Run %s failed", run_id)
+            logger.error("Ошибка запуска %s (backfill) за %s, тип %s", run_id, current_date, type(exc).__name__)
             raise
 
         _print_report(result)
