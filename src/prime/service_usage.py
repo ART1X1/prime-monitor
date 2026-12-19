@@ -4,13 +4,13 @@ from datetime import date, datetime, time, timedelta, timezone
 
 from sqlalchemy import text
 
-from .config import get_engine
+from .config import get_engine, prepare_source
 
 
 USAGE_SQL = """
 SELECT count(DISTINCT usage_id) AS valid_sessions,
        count(DISTINCT date(started_at)) AS days_with_sessions
-FROM prime.service_usage
+FROM service_usage
 WHERE started_at >= :start_at AND started_at < :end_at
   AND ended_at > started_at
   AND usage_id IS NOT NULL
@@ -61,7 +61,7 @@ def load_service_usage(days, *, engine=None):
     try:
         with engine.begin() as connection:
             connection.exec_driver_sql("SET TRANSACTION READ ONLY")
-            connection.exec_driver_sql("SET LOCAL TIME ZONE 'UTC'")
+            prepare_source(connection)
             connection.exec_driver_sql("SET LOCAL statement_timeout = '60s'")
             row = connection.execute(text(USAGE_SQL), bounds).mappings().one()
     finally:
