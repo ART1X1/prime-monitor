@@ -34,6 +34,7 @@ class Settings:
     telegram_chat_id: str | None = field(default=None, repr=False)
     http_timeout: float = 10.0
     http_retries: int = 2
+    course_env: str | None = field(default=None, repr=False)
     alert_weeks: int = 4
     alert_multiplier: Decimal = Decimal("3")
 
@@ -41,7 +42,7 @@ class Settings:
 def load_settings(env_file: str | Path | None = None) -> Settings:
     """Читает .env и переменные окружения; окружение имеет приоритет."""
     path = env_file if env_file is not None else find_dotenv(usecwd=True)
-    values = dotenv_values(path) if path else {}
+    values = dotenv_values(path, interpolate=False) if path else {}
     values.update(os.environ)
 
     def optional(name):
@@ -111,6 +112,7 @@ def load_settings(env_file: str | Path | None = None) -> Settings:
 
     return Settings(
         dsn=optional("PRIME_DSN"),
+        course_env=optional("PRIME_COURSE_ENV"),
         db_schema=schema,
         alert_weeks=weeks,
         alert_multiplier=multiplier,
@@ -127,10 +129,23 @@ def load_settings(env_file: str | Path | None = None) -> Settings:
     )
 
 
+def connection_string(settings):
+    if settings.dsn and "ЛОГИН" not in settings.dsn:
+        return settings.dsn
+    if settings.course_env:
+        path = Path(settings.course_env).expanduser()
+        if path.is_file():
+            value = dotenv_values(path, interpolate=False).get("PRIME_DSN")
+            if value and "ЛОГИН" not in value:
+                return value.strip()
+    return None
+
+
 def get_engine() -> Engine:
     """Возвращает движок SQLAlchemy. Подключение необходимо только для загрузки данных."""
     settings = load_settings()
-    if not settings.dsn:
+    dsn = connection_string(settings)
+    if not dsn:
         raise RuntimeError(
             "Не найдена переменная PRIME_DSN. "
             "Скопируйте .env.example в .env и впишите строку, "
@@ -139,7 +154,7 @@ def get_engine() -> Engine:
 
     from sqlalchemy import create_engine
 
-    return create_engine(settings.dsn)
+    return create_engine(dsn, hide_parameters=True, pool_pre_ping=True)
 
 
 def prepare_source(connection):

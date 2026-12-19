@@ -1,6 +1,27 @@
 import logging
+import re
 
 from .config import load_settings
+
+
+def safe_error(error):
+    """Сохраняем короткую причину без адресов и параметров подключения."""
+    text = str(error).strip()
+    if not text:
+        return type(error).__name__
+    if re.search(r"://|@|password|token|\bdsn\b|PRIME_DSN|[0-9]+:[a-z0-9_-]{20,}|\[SQL:", text, re.I):
+        return f"{type(error).__name__}. Проверьте подключение и настройки доступа."
+    return text.splitlines()[0][:240]
+
+
+def filter_secrets(record):
+    text = record.getMessage()
+    if re.search(r"://|[0-9]+:[a-z0-9_-]{20,}|(?:password|token|dsn)\s*[=:]", text, re.I):
+        record.msg = "Сообщение скрыто, так как содержит параметры доступа или URL."
+        record.args = ()
+    record.exc_info = None
+    record.exc_text = None
+    return True
 
 
 def setup_logging():
@@ -23,6 +44,7 @@ def setup_logging():
     formatter = logging.Formatter("%(asctime)s | %(levelname)s | %(message)s")
     handler = logging.FileHandler(path, encoding="utf-8")
     handler.set_name("prime_file")
+    handler.addFilter(filter_secrets)
     handler.setFormatter(formatter)
     logger.addHandler(handler)
     logging.getLogger("prime.inflation").addHandler(handler)

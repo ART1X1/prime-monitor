@@ -48,3 +48,10 @@ Thumbs.db
 *.swp
 
 logs/
+
+# Локальная история и временные файлы SQLite
+*.sqlite
+*.sqlite-*
+*.sqlite3-*
+*.db-*
+*.log
