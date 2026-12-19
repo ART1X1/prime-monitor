@@ -24,12 +24,10 @@ from pathlib import Path
 from sqlalchemy import Engine, text
 from sqlalchemy.engine import RowMapping
 
-from prime.config import get_engine
+from prime.config import get_engine, prepare_source
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "prime.sqlite"
-
-SET_UTC_SQL = text("set time zone 'UTC'")
 
 PAYMENTS_SQL = text(
     """
@@ -38,7 +36,7 @@ PAYMENTS_SQL = text(
            paid_at,
            amount,
            status
-    from prime.payments
+    from payments
     where paid_at >= :period_start
       and paid_at < :period_end
     """
@@ -54,8 +52,8 @@ SUBSCRIPTIONS_SQL = text(
            s.started_at,
            s.ended_at,
            c.acquisition_channel as channel
-    from prime.subscriptions s
-    left join prime.clients c
+    from subscriptions s
+    left join clients c
       on c.client_id = s.owner_client_id
     where s.started_at < :period_end
       and (s.ended_at is null or s.ended_at >= :period_start)
@@ -66,7 +64,7 @@ SESSIONS_SQL = text(
     """
     select (started_at at time zone 'UTC')::date as day,
            count(*)::bigint as valid_sessions
-    from prime.service_usage
+    from service_usage
     where started_at >= :period_start
       and started_at < :period_end
       and ended_at >= started_at
@@ -233,7 +231,7 @@ def _fetch(
 ]:
     try:
         with engine.connect() as conn:
-            conn.execute(SET_UTC_SQL)
+            prepare_source(conn)
             payment_rows = conn.execute(PAYMENTS_SQL, params).mappings().all()
             subscription_rows = conn.execute(SUBSCRIPTIONS_SQL, params).mappings().all()
             session_rows = conn.execute(SESSIONS_SQL, params).mappings().all()

@@ -15,10 +15,9 @@ from statistics import median
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-from prime.config import get_engine
+from prime.config import get_engine, prepare_source
 from prime.load import (
     PAYMENTS_SQL,
-    SET_UTC_SQL,
     _as_utc_text,
     _payment_row,
     _public_db_error,
@@ -86,7 +85,7 @@ DAILY_SQL = text(
            count(distinct extract(hour from paid_at at time zone 'UTC'))::int as hours,
            min(extract(hour from paid_at at time zone 'UTC'))::int as min_hour,
            max(extract(hour from paid_at at time zone 'UTC'))::int as max_hour
-    from prime.payments
+    from payments
     where paid_at >= :period_start
       and paid_at < :period_end
     group by 1
@@ -98,7 +97,7 @@ SESSIONS_SQL = text(
     """
     select count(*) filter (where ended_at < started_at)::int as invalid_sessions,
            count(*) filter (where ended_at >= started_at)::int as valid_sessions
-    from prime.service_usage
+    from service_usage
     where started_at >= :period_start
       and started_at < :period_end
     """
@@ -107,7 +106,7 @@ SESSIONS_SQL = text(
 SOURCE_REVENUE_SQL = text(
     """
     select coalesce(sum(amount), 0) as revenue
-    from prime.payments
+    from payments
     where paid_at >= :period_start
       and paid_at < :period_end
       and status = 'success'
@@ -117,8 +116,8 @@ SOURCE_REVENUE_SQL = text(
 JOINED_REVENUE_SQL = text(
     """
     select coalesce(sum(p.amount), 0) as revenue
-    from prime.payments p
-    join prime.subscriptions s on s.subscription_id = p.subscription_id
+    from payments p
+    join subscriptions s on s.subscription_id = p.subscription_id
     where p.paid_at >= :period_start
       and p.paid_at < :period_end
       and p.status = 'success'
@@ -196,7 +195,7 @@ def check_period(start: date, end: date) -> Report:
     try:
         engine = get_engine()
         with engine.connect() as conn:
-            conn.execute(SET_UTC_SQL)
+            prepare_source(conn)
             payments = _load_payments(conn, params)
             reference = _load_day_stats(conn, ref_params)
             sessions = conn.execute(SESSIONS_SQL, params).mappings().one()
@@ -230,18 +229,18 @@ def check_daily_periods(start: date, end: date, *, engine, payments_only=False):
     params = {"period_start": lo, "period_end": hi}
     ref_lo, _ = period_bounds(start - timedelta(days=REFERENCE_DAYS), start)
     with engine.connect() as conn:
-        conn.execute(SET_UTC_SQL)
+        prepare_source(conn)
         payments = _load_payments(conn, params)
         reference = _load_day_stats(conn, {"period_start": ref_lo, "period_end": hi})
         joined = dict(conn.execute(text("""
             select (p.paid_at at time zone 'UTC')::date as day, coalesce(sum(p.amount), 0)
-            from prime.payments p join prime.subscriptions s on s.subscription_id = p.subscription_id
+            from payments p join subscriptions s on s.subscription_id = p.subscription_id
             where p.paid_at >= :period_start and p.paid_at < :period_end and p.status = 'success'
             group by 1
         """), params).all())
         source = dict(conn.execute(text("""
             select (paid_at at time zone 'UTC')::date as day, coalesce(sum(amount), 0)
-            from prime.payments where paid_at >= :period_start and paid_at < :period_end
+            from payments where paid_at >= :period_start and paid_at < :period_end
             and status = 'success' group by 1
         """), params).all())
         sessions = {} if payments_only else {
@@ -250,7 +249,7 @@ def check_daily_periods(start: date, end: date, *, engine, payments_only=False):
                 select (started_at at time zone 'UTC')::date as day,
                        count(*) filter (where ended_at < started_at) as invalid,
                        count(distinct usage_id) filter (where ended_at > started_at) as valid
-                from prime.service_usage where started_at >= :period_start and started_at < :period_end
+                from service_usage where started_at >= :period_start and started_at < :period_end
                 group by 1
             """), params)
         }
