@@ -6,6 +6,7 @@ import math
 import os
 from dataclasses import dataclass, field
 from datetime import date
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -22,7 +23,7 @@ DEFAULT_REPLAY_END = date(2026, 8, 31)
 @dataclass(frozen=True)
 class Settings:
     dsn: str | None = field(default=None, repr=False)
-    db_schema: str | None = None
+    db_schema: str = "prime"
     state_db: Path = Path("data/monitoring.sqlite")
     log_path: Path = Path("logs/prime-monitor.log")
     log_level: str = "INFO"
@@ -33,6 +34,8 @@ class Settings:
     telegram_chat_id: str | None = field(default=None, repr=False)
     http_timeout: float = 10.0
     http_retries: int = 2
+    alert_weeks: int = 4
+    alert_multiplier: Decimal = Decimal("3")
 
 
 def load_settings(env_file: str | Path | None = None) -> Settings:
@@ -88,9 +91,29 @@ def load_settings(env_file: str | Path | None = None) -> Settings:
     except ValueError:
         raise ValueError("PRIME_HTTP_RETRIES: ожидается целое неотрицательное число") from None
 
+    schema = required_or_default("PRIME_DB_SCHEMA", "prime")
+    if not schema.isidentifier() or len(schema.encode()) > 63:
+        raise ValueError("PRIME_DB_SCHEMA ожидает одно имя схемы, например prime")
+
+    try:
+        weeks = int(required_or_default("PRIME_ALERT_WEEKS", "4"))
+        if weeks < 3:
+            raise ValueError
+    except ValueError:
+        raise ValueError("PRIME_ALERT_WEEKS должно быть целым числом от 3") from None
+
+    try:
+        multiplier = Decimal(required_or_default("PRIME_ALERT_MULTIPLIER", "3"))
+        if not multiplier.is_finite() or multiplier <= 1:
+            raise ValueError
+    except (InvalidOperation, ValueError):
+        raise ValueError("PRIME_ALERT_MULTIPLIER должно быть числом больше 1") from None
+
     return Settings(
         dsn=optional("PRIME_DSN"),
-        db_schema=optional("PRIME_DB_SCHEMA"),
+        db_schema=schema,
+        alert_weeks=weeks,
+        alert_multiplier=multiplier,
         state_db=Path(required_or_default("PRIME_STATE_DB", "data/monitoring.sqlite")).expanduser(),
         log_path=Path(required_or_default("PRIME_LOG_PATH", "logs/prime-monitor.log")).expanduser(),
         log_level=level,
@@ -117,3 +140,16 @@ def get_engine() -> Engine:
     from sqlalchemy import create_engine
 
     return create_engine(settings.dsn)
+
+
+def prepare_source(connection):
+    """Для текущей транзакции выбираем UTC и схему учебной базы."""
+    from sqlalchemy import text
+
+    settings = load_settings()
+    statement = text("""
+        SELECT pg_catalog.set_config('TimeZone', 'UTC', true),
+               pg_catalog.set_config('search_path',
+                   'pg_catalog, ' || pg_catalog.quote_ident(:schema) || ', pg_temp', true)
+    """)
+    connection.execute(statement, {"schema": settings.db_schema})

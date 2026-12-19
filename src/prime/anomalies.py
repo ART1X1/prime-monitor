@@ -1,7 +1,7 @@
 """Три правила аномалий ПРАЙМ.
 
-Отчёт за дату D смотрит сутки D−1 по UTC. Порог — медиана того же
-дня недели за четыре предыдущие недели, не фиксированное число строк.
+Отчёт за дату D смотрит сутки D−1 по UTC. По умолчанию сравниваем
+с медианой этого дня недели за предыдущие четыре недели.
 Если день пропущен или неполон, бизнес-правила по нему не запускаются.
 Пока инцидент открыт, повторное предупреждение не отправляется.
 """
@@ -19,14 +19,12 @@ from statistics import median
 from sqlalchemy import text
 
 from prime.checks import REFERENCE_DAYS, check_period
-from prime.config import get_engine
-from prime.load import SET_UTC_SQL, period_bounds
+from prime.config import get_engine, load_settings, prepare_source
+from prime.load import period_bounds
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 STORE_PATH = PROJECT_ROOT / "data" / "anomalies.sqlite"
 LOG_PATH = PROJECT_ROOT / "data" / "prime.log"
-WEEKS = 4
-TIMES_USUAL = 3
 RULES = ("cancellations", "revenue", "failed_share")
 
 logger = logging.getLogger("prime.anomalies")
@@ -38,7 +36,7 @@ PAYMENTS_SQL = text(
                extract(hour from paid_at at time zone 'UTC') as hour_utc,
                payment_id, amount, status,
                count(*) over (partition by payment_id) as copies
-        from prime.payments
+        from payments
         where paid_at >= :period_start and paid_at < :period_end
     )
     select day,
@@ -62,8 +60,8 @@ CANCELLATIONS_SQL = text(
     select (s.ended_at at time zone 'UTC')::date as day,
            coalesce(nullif(trim(c.acquisition_channel::text), ''), 'без канала') as channel,
            count(distinct s.subscription_id) as cancellations
-    from prime.subscriptions s
-    left join prime.clients c on c.client_id = s.owner_client_id
+    from subscriptions s
+    left join clients c on c.client_id = s.owner_client_id
     where s.ended_at >= :period_start and s.ended_at < :period_end
     group by 1, 2
     """
@@ -153,8 +151,10 @@ class SqliteStore:
             )
 
 
-def comparable_days(day: date, weeks: int = WEEKS) -> list[date]:
+def comparable_days(day: date, weeks: int | None = None) -> list[date]:
     """Те же дни недели за предыдущие недели."""
+    if weeks is None:
+        weeks = load_settings().alert_weeks
     return [day - timedelta(days=7 * step) for step in range(1, weeks + 1)]
 
 
@@ -175,6 +175,7 @@ def evaluate(
     if not quality_ok or not facts.payments:
         return []
 
+    multiplier = load_settings().alert_multiplier
     baseline = [row for row in baseline if row.payments]
     warnings = []
     for rule in allowed_rules:
@@ -185,10 +186,10 @@ def evaluate(
             continue
 
         if rule == "revenue":
-            threshold = usual / TIMES_USUAL
+            threshold = usual / multiplier
             fired = value < threshold
         else:
-            threshold = usual * TIMES_USUAL
+            threshold = usual * multiplier
             fired = value > threshold
 
         reason = _reason(rule, facts, value, usual, threshold) if fired else ""
@@ -286,7 +287,7 @@ def _facts_between(start: date, end: date) -> dict[date, DayFacts]:
     engine = get_engine()
     try:
         with engine.connect() as conn:
-            conn.execute(SET_UTC_SQL)
+            prepare_source(conn)
             payments = conn.execute(PAYMENTS_SQL, params).mappings().all()
             cancellations = conn.execute(CANCELLATIONS_SQL, params).mappings().all()
     finally:
@@ -335,7 +336,7 @@ def _series_quality(day: date, facts_by_day: dict[date, DayFacts]) -> bool:
 
 
 def _valid_days(start, end):
-    first = start - timedelta(weeks=WEEKS)
+    first = start - timedelta(weeks=load_settings().alert_weeks)
     raw = _facts_between(first - timedelta(days=REFERENCE_DAYS), end)
     return {
         day: facts for day, facts in raw.items()

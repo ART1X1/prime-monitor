@@ -20,13 +20,13 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from prime.config import load_settings
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 LOG_PATH = PROJECT_ROOT / "data" / "prime.log"
 FIRST_PAYMENT_DAY = date(2025, 1, 6)
 CBR_INFLATION_URL = "https://www.cbr.ru/Queries/UniDbQuery/DownloadExcel/132934"
 RELEASES_PATH = Path(__file__).with_name("cpi_releases.json")
-ATTEMPTS = 3
-TIMEOUT_SECONDS = 15
 NS = {"x": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 
 logger = logging.getLogger("prime.inflation")
@@ -62,12 +62,18 @@ def load_inflation(
     report_date: date,
     *,
     get=None,
-    attempts: int = ATTEMPTS,
-    timeout: float = TIMEOUT_SECONDS,
+    attempts: int | None = None,
+    timeout: float | None = None,
     pause=time.sleep,
     publications: dict[str, str] | None = None,
 ) -> InflationReport:
     """Последний выпуск, известный до начала дня отчёта."""
+    if attempts is None or timeout is None:
+        settings = load_settings()
+        if attempts is None:
+            attempts = 1 + settings.http_retries
+        if timeout is None:
+            timeout = settings.http_timeout
     data_day = report_date - timedelta(days=1)
     try:
         body = _fetch(data_day, get=get, attempts=attempts, timeout=timeout, pause=pause)

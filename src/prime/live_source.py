@@ -1,6 +1,8 @@
 """Дневные агрегаты UTC. Проверки платежей выполняются до агрегации."""
 
+import logging
 import sqlite3
+from time import perf_counter
 from contextlib import closing
 from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
@@ -8,12 +10,14 @@ from decimal import Decimal, InvalidOperation
 
 from .business_report import build_business_report
 from .checks import Check, check_daily_periods
-from .config import get_engine
+from .config import get_engine, prepare_source
 from .inflation import load_inflation, enough_payment_history, InflationError
 from .inflation_analysis import latest_inflation
-from .load import SET_UTC_SQL, SUBSCRIPTIONS_SQL, period_bounds, _public_db_error
+from .load import SUBSCRIPTIONS_SQL, period_bounds, _public_db_error
 from .service_usage import load_service_usage
 from .churn import churn_rate
+
+logger = logging.getLogger("prime_monitor")
 
 REQUIRED_PAYMENT_CHECKS = {
     "calendar_gap", "day_completeness", "payment_id_unique", "exact_duplicates",
@@ -90,7 +94,7 @@ def _midnight(day):
 def _subscription_rows(engine, start, end):
     lo, hi = period_bounds(start, end)
     with engine.connect() as conn:
-        conn.execute(SET_UTC_SQL)
+        prepare_source(conn)
         rows = conn.execute(SUBSCRIPTIONS_SQL, {"period_start": lo, "period_end": hi}).mappings()
         def utc(value):
             if value is None:
@@ -145,7 +149,9 @@ def load_live_report(report_date, *, confirmed=False, inflation_rows=None):
     engine = get_engine()
     if inflation_rows is None:
         try:
+            started = perf_counter()
             inflation_rows = load_inflation(report_date)
+            logger.info("Отчёт %s. Банк России %.2f с", report_date, perf_counter() - started)
             inflation_note = inflation_rows.note
         except (InflationError, OSError):
             inflation_rows = []
@@ -155,20 +161,38 @@ def load_live_report(report_date, *, confirmed=False, inflation_rows=None):
     windows = load_windows(report_date, month)
     try:
         start, end = windows[0]
+        started = perf_counter()
         checked = check_daily_periods(start, end, engine=engine)
+        logger.info("Отчёт %s. Загрузка и проверки за две недели %.2f с", report_date, perf_counter() - started)
+        started = perf_counter()
         subscriptions = _subscription_rows(engine, start, end)
+        logger.info("Отчёт %s. Загрузка подписок %.2f с", report_date, perf_counter() - started)
+        logger.info(
+            "Отчёт %s. За %d суток получено строк платежей %d, подписок %d, корректных сессий по дням %d",
+            report_date, len(checked), sum(len(d.payments) for d in checked.values()),
+            len(subscriptions), sum(d.sessions or 0 for d in checked.values()),
+        )
+        started = perf_counter()
         rows, checks = _make_rows(checked, subscriptions)
+        logger.info("Отчёт %s. Подготовка дневных агрегатов %.2f с", report_date, perf_counter() - started)
 
         # Инфляционная история не может перезаписать качество двух недель.
         for start, end in windows[1:]:
             for lo, hi in _missing_windows(start, end, rows):
                 try:
+                    started = perf_counter()
                     extra = check_daily_periods(lo, hi, engine=engine, payments_only=True)
+                    logger.info("Отчёт %s. Для инфляции дополнительно получено строк платежей %d за %d суток",
+                                report_date, sum(len(d.payments) for d in extra.values()), len(extra))
                     extra_rows, _ = _make_rows(extra)
                     rows.update(extra_rows)
+                    logger.info("Отчёт %s. Платежи для сравнения с инфляцией за %s до %s (исключая) %.2f с",
+                                report_date, lo, hi, perf_counter() - started)
                 except Exception as exc:
                     # История для инфляции справочная; технический сбой основного окна
                     # по-прежнему прерывает запуск, а этот оставляет основной отчёт.
+                    logger.warning("Отчёт %s. История для инфляции недоступна (%s)",
+                                   report_date, type(exc).__name__)
                     inflation_note = "Не удалось получить дополнительную историю платежей для инфляции."
 
         def usage(records):
@@ -182,8 +206,10 @@ def load_live_report(report_date, *, confirmed=False, inflation_rows=None):
             ended = sum(s["ended_at"] is not None and s["ended_at"] < _midnight(end) for s in cohort)
             return {"active_start": count, "churned": ended, "churn_rate": churn_rate(count, ended)}
 
+        started = perf_counter()
         result = build_business_report(report_date, list(rows.values()), inflation_rows,
                                        usage_loader=usage, churn_loader=churn)
+        logger.info("Отчёт %s. Метрики и факторный анализ %.2f с", report_date, perf_counter() - started)
     except Exception as exc:
         raise _public_db_error(exc) from None
     finally:
