@@ -261,6 +261,10 @@ def _write_business_report(conn, result, report_date, *, enqueue=False):
     if result.get("report_date") != report_date:
         raise ValueError("Дата бизнес-отчёта не совпадает с датой запуска")
     _write_history(conn, result, report_date, enqueue=enqueue)
+    if "_inputs" in result:
+        from .source_storage import save_inputs
+        save_inputs(conn, *result["_inputs"])
+        result.pop("_inputs")
     factor = result["factor_analysis"]
     _write_factor_analysis(conn, factor, report_date)
     conn.execute(
