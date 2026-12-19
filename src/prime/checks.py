@@ -150,11 +150,11 @@ def assess(
     """
     by_day = _group_days(payments)
     exact_extra = _exact_extra_copies(payments)
-    conflicts = _conflict_id_count(payments)
+    conflict_id_set = _conflict_ids(payments)
+    conflicts = len(conflict_id_set)
     similar = _similar_group_count(payments)
     amounts = _bad_amount_count(payments)
     statuses = _bad_status_count(payments)
-    conflict_id_set = _conflict_ids(payments)
 
     missing = [day for day in days if day not in by_day]
     incomplete = {
@@ -220,10 +220,35 @@ class CheckedDay:
     payments: list[Payment]
     report: Report
     sessions: int | None
+    week_sessions: int | None = None
 
 
-# Один запрос на диапазон, но качество оценивается отдельно для каждых суток.
-# Граница эталона для каждого дня — именно 28 предыдущих суток.
+def session_counts(conn, start, params):
+    # Один и тот же usage_id может встретиться в разные дни недели.
+    sql = text("""
+        with events as (
+            select (started_at at time zone 'UTC')::date as day,
+                   usage_id, ended_at > started_at as valid, ended_at < started_at as invalid
+            from service_usage
+            where started_at >= :period_start and started_at < :period_end
+        ), numbered as (
+            select *, (day - cast(:start_day as date)) / 7 as week_number from events
+        )
+        select day, week_number,
+               count(*) filter (where invalid) as invalid,
+               count(distinct usage_id) filter (where valid) as valid
+        from numbered
+        group by grouping sets ((day), (week_number))
+    """)
+    days, weeks = {}, {}
+    for row in conn.execute(sql, {**params, "start_day": start}):
+        if row.day is None:
+            weeks[row.week_number] = int(row.valid)
+        else:
+            days[row.day] = (int(row.invalid), int(row.valid))
+    return days, weeks
+
+
 def check_daily_periods(start: date, end: date, *, engine, payments_only=False):
     lo, hi = period_bounds(start, end)
     params = {"period_start": lo, "period_end": hi}
@@ -243,16 +268,9 @@ def check_daily_periods(start: date, end: date, *, engine, payments_only=False):
             from payments where paid_at >= :period_start and paid_at < :period_end
             and status = 'success' group by 1
         """), params).all())
-        sessions = {} if payments_only else {
-            row.day: (int(row.invalid), int(row.valid))
-            for row in conn.execute(text("""
-                select (started_at at time zone 'UTC')::date as day,
-                       count(*) filter (where ended_at < started_at) as invalid,
-                       count(distinct usage_id) filter (where ended_at > started_at) as valid
-                from service_usage where started_at >= :period_start and started_at < :period_end
-                group by 1
-            """), params)
-        }
+        sessions, weeks = {}, {}
+        if not payments_only:
+            sessions, weeks = session_counts(conn, start, params)
     by_day = _group_days(payments)
     conflicts = _conflict_ids(payments)
     result = {}
@@ -270,7 +288,8 @@ def check_daily_periods(start: date, end: date, *, engine, payments_only=False):
         quality.checks.append(Check("cross_day_conflicts", not cross_day,
             "Уникальность payment_id во всём окне", "Исключить затронутые сутки.",
             f"Конфликтующих id в окне: {len(cross_day)}."))
-        result[day] = CheckedDay(rows, quality, valid if not payments_only else None)
+        result[day] = CheckedDay(rows, quality, valid if not payments_only else None,
+                                 weeks.get((day - start).days // 7))
     return result
 
 
@@ -280,14 +299,16 @@ def _load_payments(conn: Connection, params: dict[str, datetime]) -> list[Paymen
         # Не округляем и не отбрасываем плохие строки до проверки качества.
         payment_id = str(raw["payment_id"])
         subscription_id = str(raw["subscription_id"])
-        paid_at = _as_utc_text(raw["paid_at"])
+        paid_at = raw["paid_at"]
+        if paid_at.tzinfo is None:
+            paid_at = paid_at.replace(tzinfo=timezone.utc)
         amount = raw["amount"] if raw["amount"] is not None else "NaN"
         status = str(raw["status"])
         rows.append(
             Payment(
                 payment_id=payment_id,
                 subscription_id=subscription_id,
-                paid_at=datetime.fromisoformat(paid_at),
+                paid_at=paid_at.astimezone(timezone.utc),
                 amount=Decimal(amount),
                 status=status,
             )
@@ -319,6 +340,8 @@ def _group_days(payments: list[Payment]) -> dict[date, list[Payment]]:
 
 
 def _exact_extra_copies(payments: list[Payment]) -> int:
+    if len({p.payment_id for p in payments}) == len(payments):
+        return 0
     counts: dict[tuple[str, str, str, str, str], int] = {}
     for payment in payments:
         key = payment.identity()
@@ -326,23 +349,14 @@ def _exact_extra_copies(payments: list[Payment]) -> int:
     return sum(count - 1 for count in counts.values() if count > 1)
 
 
-def _variants_by_id(payments: list[Payment]) -> dict[str, set[tuple[str, str, str, str, str]]]:
-    grouped: dict[str, set[tuple[str, str, str, str, str]]] = {}
-    for payment in payments:
-        grouped.setdefault(payment.payment_id, set()).add(payment.identity())
-    return grouped
-
-
 def _conflict_ids(payments: list[Payment]) -> set[str]:
-    return {
-        payment_id
-        for payment_id, variants in _variants_by_id(payments).items()
-        if len(variants) > 1
-    }
-
-
-def _conflict_id_count(payments: list[Payment]) -> int:
-    return len(_conflict_ids(payments))
+    first = {}
+    conflicts = set()
+    for p in payments:
+        previous = first.setdefault(p.payment_id, p)
+        if previous is not p and previous.identity() != p.identity():
+            conflicts.add(p.payment_id)
+    return conflicts
 
 
 def _similar_group_count(payments: list[Payment]) -> int:
@@ -365,6 +379,8 @@ def _bad_status_count(payments: list[Payment]) -> int:
 
 
 def _one_copy(payments: list[Payment]) -> list[Payment]:
+    if len({p.payment_id for p in payments}) == len(payments):
+        return payments
     seen: set[tuple[str, str, str, str, str]] = set()
     kept = []
     for payment in payments:

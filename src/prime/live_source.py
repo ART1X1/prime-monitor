@@ -13,8 +13,9 @@ from .checks import Check, check_daily_periods
 from .config import get_engine, prepare_source
 from .inflation import load_inflation, enough_payment_history, InflationError
 from .inflation_analysis import latest_inflation
-from .load import SUBSCRIPTIONS_SQL, period_bounds, _public_db_error
-from .service_usage import load_service_usage
+from .load import period_bounds, _public_db_error
+from sqlalchemy import text
+from .service_usage import load_service_usage, sessions_per_100
 from .churn import churn_rate
 
 logger = logging.getLogger("prime_monitor")
@@ -95,7 +96,12 @@ def _subscription_rows(engine, start, end):
     lo, hi = period_bounds(start, end)
     with engine.connect() as conn:
         prepare_source(conn)
-        rows = conn.execute(SUBSCRIPTIONS_SQL, {"period_start": lo, "period_end": hi}).mappings()
+        rows = conn.execute(text("""
+            select subscription_id, started_at,
+                   case when ended_at < :period_end then ended_at end as ended_at
+            from subscriptions
+            where started_at < :period_end and (ended_at is null or ended_at >= :period_start)
+        """), {"period_start": lo, "period_end": hi}).mappings()
         def utc(value):
             if value is None:
                 return None
@@ -117,7 +123,8 @@ def _valid_subscriptions(rows):
 
 def _make_rows(checked, subscriptions=None):
     rows, checks = {}, []
-    for day, data in checked.items():
+    previous_day = None
+    for day, data in sorted(checked.items()):
         quality = list(data.report.checks)
         passed = {c.code for c in quality if c.passed}
         counts, valid = payment_counts([(p.amount, p.status) for p in data.payments])
@@ -127,9 +134,12 @@ def _make_rows(checked, subscriptions=None):
         row = dict(date=day.isoformat(), **counts, payments_ok=payment_ok)
         if subscriptions is not None:
             active = _active_rows(subscriptions, day + timedelta(days=1))
-            start_active = _active_rows(subscriptions, day)
-            # Пустая база не подтверждает полноту выгрузки.
-            subscriptions_ok = bool(active or start_active) and _valid_subscriptions(active) and _valid_subscriptions(start_active)
+            if previous_day != day - timedelta(days=1):
+                start_active = _active_rows(subscriptions, day)
+                start_valid = _valid_subscriptions(start_active)
+            end_valid = _valid_subscriptions(active)
+            subscriptions_ok = bool(active or start_active) and end_valid and start_valid
+            previous_day, start_active, start_valid = day, active, end_valid
             row.update(active_end=len(active), subscriptions_ok=subscriptions_ok, sessions=data.sessions)
             quality.append(Check("subscriptions_complete", subscriptions_ok,
                 "Наличие и уникальность остатков подписок", "Не считать зависимые от подписок метрики.",
@@ -196,7 +206,12 @@ def load_live_report(report_date, *, confirmed=False, inflation_rows=None):
                     inflation_note = "Не удалось получить дополнительную историю платежей для инфляции."
 
         def usage(records):
-            return load_service_usage(records, engine=engine)
+            first = checked[date.fromisoformat(records[0]["date"])]
+            total = first.sessions if len(records) == 1 else first.week_sessions
+            if total is None:
+                return load_service_usage(records, engine=engine)
+            base = sum(row["active_end"] for row in records)
+            return {"sessions_per_100": sessions_per_100(total, base)}
 
         def churn(start, end):
             cohort = _active_rows(subscriptions, start)
@@ -214,6 +229,7 @@ def load_live_report(report_date, *, confirmed=False, inflation_rows=None):
         raise _public_db_error(exc) from None
     finally:
         engine.dispose()
+    result["_inputs"] = (checked, subscriptions, rows)
     result["quality_checks"] = checks
     if inflation_note and release is None:
         result["inflation"]["message"] = inflation_note
