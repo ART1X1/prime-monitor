@@ -63,11 +63,11 @@ SUBSCRIPTIONS_SQL = text(
 SESSIONS_SQL = text(
     """
     select (started_at at time zone 'UTC')::date as day,
-           count(*)::bigint as valid_sessions
+           count(distinct usage_id)::bigint as valid_sessions
     from service_usage
     where started_at >= :period_start
       and started_at < :period_end
-      and ended_at >= started_at
+      and ended_at > started_at
     group by 1
     order by 1
     """
@@ -297,14 +297,17 @@ def _require_unique(ids: list[str], name: str) -> None:
 
 
 def _public_db_error(exc: Exception) -> RuntimeError:
-    message = str(exc)
-    lowered = message.lower()
-    if "://" in message or "@" in message or "password" in lowered:
-        return RuntimeError(
-            "Не удалось прочитать учебную базу. Проверьте PRIME_DSN в .env."
-        )
-    first_line = message.splitlines()[0][:200]
-    return RuntimeError(f"Не удалось прочитать учебную базу: {first_line}")
+    message = str(exc).lower()
+    code = getattr(getattr(exc, "orig", exc), "sqlstate", None)
+    if code in {"28P01", "28000"} or "authentication failed" in message:
+        reason = "База отклонила авторизацию. Проверьте PRIME_DSN."
+    elif "timeout" in message or "timed out" in message or code == "57014":
+        reason = "Истекло время ожидания ответа учебной базы."
+    elif "closed" in message or "reset" in message or (code or "").startswith("08"):
+        reason = "Соединение с учебной базой прервалось."
+    else:
+        reason = "Не удалось прочитать учебную базу. Проверьте доступ и схему."
+    return RuntimeError(reason)
 
 
 def _utc_midnight(day: date) -> datetime:
