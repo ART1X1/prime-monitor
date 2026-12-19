@@ -16,6 +16,7 @@ def setup_logging():
         if handler.get_name() == "prime_file":
             if handler.baseFilename == str(path):
                 return logger
+            logging.getLogger("prime.inflation").removeHandler(handler)
             logger.removeHandler(handler)
             handler.close()
 
@@ -24,7 +25,43 @@ def setup_logging():
     handler.set_name("prime_file")
     handler.setFormatter(formatter)
     logger.addHandler(handler)
+    logging.getLogger("prime.inflation").addHandler(handler)
 
     logging.getLogger("urllib3").setLevel(logging.WARNING)
     logging.getLogger("requests").setLevel(logging.WARNING)
     return logger
+
+
+def log_checks(report):
+    """Сколько проверок прошло, какие проверки требуют внимания."""
+    logger = logging.getLogger("prime_monitor")
+    checks = report.get("quality_checks", [])
+    names = sorted({c["code"] for c in checks})
+    issues = [c["date"] + "/" + c["code"] for c in checks if not c["passed"]]
+    logger.info(
+        "Отчёт %s. Проверки %d из %d прошли. Виды проверок %s. Замечания по датам %s",
+        report.get("report_date"), len(checks) - len(issues), len(checks),
+        ", ".join(names) or "нет", ", ".join(issues) or "нет",
+    )
+    status = report.get("anomaly_status")
+    if status == "checked":
+        anomalies = "найдено " + str(len(report.get("anomaly_events", [])))
+    elif status == "quality_failed":
+        anomalies = "проверка пропущена из-за качества данных"
+    elif status == "offline_unavailable":
+        anomalies = "в режиме локального примера не проверяются"
+    else:
+        anomalies = "нет результата проверки"
+    logger.info(
+        "Отчёт %s. Аномалии — %s. Инфляция — %s",
+        report.get("report_date"), anomalies, report.get("inflation", {}).get("status", "нет данных"),
+    )
+
+
+def log_saved(run_id, mode, day, result):
+    report = result["business_report"]
+    logging.getLogger("prime_monitor").info(
+        "Run %s completed (%s). Дата %s. Результат сохранён. Добавлено предупреждений в очередь %d. "
+        "Отправок на этапе расчёта нет.",
+        run_id, mode, day, len(report.get("warnings", [])),
+    )
