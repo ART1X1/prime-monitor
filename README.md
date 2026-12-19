@@ -110,7 +110,7 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 
 ## Telegram и запуск без ноутбука
 
-После установки модуля Telegram используйте одну из команд ниже. Сначала можно посмотреть результат без сети. Значения из первой ячейки [Telegram.ipynb](Telegram.ipynb) применяются только при запуске из ноутбука. Для запуска из терминала все настройки читаются из `.env`.
+После установки модуля Telegram используйте одну из команд ниже. Сначала можно посмотреть результат без сети. Значения из первой ячейки [Telegram.ipynb](notebooks/Telegram.ipynb) применяются только при запуске из ноутбука. Для запуска из терминала все настройки читаются из `.env`.
 
 ```bash
 uv run prime bot --mode preview
@@ -294,7 +294,7 @@ launchctl bootout gui/$(id -u)/com.prime-monitor.replay
 | `src/prime/factor_analysis.py`, `src/prime/factor_chart.py` | Вклады факторов и каскадная диаграмма |
 | `src/prime/project_cli.py` | Команды `doctor`, `bot`, `analytics`, `factor`, `report`, `replay`, `backfill` |
 | `src/prime/project_state.py`, `src/prime/project_logging.py` | Состояние, результаты и журнал запусков |
-| `Telegram.ipynb`, `src/prime/bot_notebook.py` | Необязательный запуск в JupyterLab |
+| `notebooks/Telegram.ipynb`, `src/prime/bot_notebook.py` | Необязательный запуск в JupyterLab |
 | `src/prime/telegram_bot.py`, `src/prime/bot_menu.py` | Личный чат, команды, кнопки и календарь |
 | `src/prime/bot_report.py`, `src/prime/bot_jobs.py` | Текст отчётов, расписание и защита от повторной отправки |
 | `src/prime/bot_local.py` | Подключение личного чата, локальный запуск и просмотр без сети |
