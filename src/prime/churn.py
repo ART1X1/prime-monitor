@@ -4,13 +4,13 @@ from datetime import datetime, time, timezone
 
 from sqlalchemy import text
 
-from .config import get_engine
+from .config import get_engine, prepare_source
 
 
 CHURN_SQL = """
 SELECT count(DISTINCT subscription_id) AS active_start,
        count(DISTINCT subscription_id) FILTER (WHERE ended_at < :end_at) AS churned
-FROM prime.subscriptions
+FROM subscriptions
 WHERE started_at < :start_at
   AND (ended_at IS NULL OR ended_at >= :start_at)
 """
@@ -42,7 +42,7 @@ def load_churn(start, end, *, engine=None):
     try:
         with engine.begin() as connection:
             connection.exec_driver_sql("SET TRANSACTION READ ONLY")
-            connection.exec_driver_sql("SET LOCAL TIME ZONE 'UTC'")
+            prepare_source(connection)
             connection.exec_driver_sql("SET LOCAL statement_timeout = '60s'")
             result = connection.execute(text(CHURN_SQL), bounds).mappings().one()
     finally:
