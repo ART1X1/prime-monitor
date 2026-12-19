@@ -12,7 +12,7 @@ from pathlib import Path
 from . import project_state as state
 from . import project_cli as cli
 from .bot_report import event_text, quality_text, stamp
-from .config import load_settings
+from .config import interrupted, load_settings
 
 MSK = timezone(timedelta(hours=3))
 log = logging.getLogger("prime_monitor")
@@ -48,26 +48,6 @@ def archive(path):
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         rows = db.execute("SELECT report_date,payload FROM business_results ORDER BY report_date")
         return {day: json.loads(raw) for day, raw in rows}
-
-
-def interrupted(exc):
-    parts = []
-    codes = set()
-    for _ in range(10):
-        if exc is None:
-            break
-        parts.append(str(exc).lower())
-        codes.add(getattr(exc, "sqlstate", None))
-        exc = getattr(exc, "orig", None) or exc.__cause__ or exc.__context__
-    text = " ".join(parts)
-    if {"28000", "28P01"} & codes or any(word in text for word in (
-            "password authentication", "authentication failed", "no password supplied",
-            "permission denied", "certificate verify", "pg_hba.conf", "invalid password")):
-        return False
-    return bool({"08001", "08003", "08006", "53300", "57P01", "57P02", "57P03"} & codes) or any(
-        tag in text for tag in ("server closed the connection", "connection reset", "connection lost",
-                              "ssl connection has been closed", "connection timed out",
-                              "connection timeout", "broken pipe", "eof detected", "too many clients"))
 
 
 def calculate(day, replay=False):
