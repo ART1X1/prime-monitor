@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import os
+import time
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -141,6 +143,51 @@ def connection_string(settings):
     return None
 
 
+def interrupted(exc):
+    """Проверяем причину разрыва, в том числе в исходной ошибке драйвера."""
+    parts = []
+    codes = set()
+    for _ in range(10):
+        if exc is None:
+            break
+        if getattr(exc, "prime_retries_exhausted", False):
+            return False
+        parts.append(str(exc).lower())
+        codes.add(getattr(exc, "sqlstate", None))
+        exc = getattr(exc, "orig", None) or exc.__cause__ or exc.__context__
+    text = " ".join(parts)
+    if {"28000", "28P01"} & codes or any(word in text for word in (
+            "password authentication", "authentication failed", "no password supplied",
+            "permission denied", "certificate verify", "pg_hba.conf", "invalid password")):
+        return False
+    return bool({"08001", "08003", "08006", "53300", "57P01", "57P02", "57P03"} & codes) or any(
+        tag in text for tag in ("server closed the connection", "connection reset", "connection lost",
+                              "ssl connection has been closed", "connection timed out",
+                              "connection timeout", "broken pipe", "eof detected", "too many clients",
+                              "remaining connection slots", "connection refused", "network is unreachable",
+                              "connection is closed", "connection has been closed"))
+
+
+def _connect_with_retry(dialect, record, args, kwargs):
+    """До трёх попыток открыть соединение. SQL-запросы здесь не выполняются."""
+    if not os.getenv("PGCONNECT_TIMEOUT"):
+        kwargs.setdefault("connect_timeout", 10)
+    for delay in (10, 20, None):
+        try:
+            return dialect.connect(*args, **kwargs)
+        except dialect.dbapi.OperationalError as exc:
+            if not interrupted(exc):
+                raise
+            if delay is None:
+                # Бот не должен запускать весь отчёт ещё три раза.
+                exc.prime_retries_exhausted = True
+                raise
+            logging.getLogger("prime_monitor").warning(
+                "Не удалось подключиться к PostgreSQL. Повтор через %s с", delay
+            )
+            time.sleep(delay)
+
+
 def get_engine() -> Engine:
     """Возвращает движок SQLAlchemy. Подключение необходимо только для загрузки данных."""
     settings = load_settings()
@@ -152,9 +199,12 @@ def get_engine() -> Engine:
             "которую выдал бот курса по команде /db."
         )
 
-    from sqlalchemy import create_engine
+    from sqlalchemy import create_engine, event
 
-    return create_engine(dsn, hide_parameters=True, pool_pre_ping=True)
+    engine = create_engine(dsn, hide_parameters=True, pool_pre_ping=True)
+    if engine.dialect.name == "postgresql":
+        event.listen(engine, "do_connect", _connect_with_retry)
+    return engine
 
 
 def prepare_source(connection):
