@@ -2,10 +2,12 @@ import argparse
 import logging
 from time import perf_counter
 import json
+import os
+from importlib.util import find_spec
 from pathlib import Path
 from datetime import date, timedelta
 
-from .config import load_settings
+from .config import load_settings, connection_string
 from .business_report import build_business_report
 from .factor_analysis import calculate_factor_analysis
 from .project_state import (
@@ -21,7 +23,7 @@ from .project_state import (
     save_business_report,
 )
 from .report_periods import get_report_periods
-from .project_logging import log_checks, log_saved, setup_logging
+from .project_logging import log_checks, log_saved, setup_logging, safe_error
 
 logger = logging.getLogger("prime_monitor")
 
@@ -112,7 +114,7 @@ def run_report(report_date, period, input_path=None):
         log_saved(run_id, "report", report_date, result)
 
     except Exception as exc:
-        fail_run(run_id, exc)
+        fail_run(run_id, safe_error(exc))
         logger.error("Ошибка запуска %s (report) за %s, тип %s", run_id, report_date, type(exc).__name__)
         raise
     _print_report(result)
@@ -140,7 +142,7 @@ def run_replay(start_date, end_date, input_path=None):
             complete_replay(run_id, report_date, factor_result=result.get("factor_analysis"),
                        business_result=result["business_report"])
         except Exception as exc:
-            fail_run(run_id, exc)
+            fail_run(run_id, safe_error(exc))
             logger.error("Ошибка запуска %s (replay) за %s, тип %s", run_id, report_date, type(exc).__name__)
             raise
 
@@ -166,7 +168,7 @@ def run_backfill(start_date, end_date, period, input_path=None):
             log_saved(run_id, "backfill", current_date, result)
 
         except Exception as exc:
-            fail_run(run_id, exc)
+            fail_run(run_id, safe_error(exc))
             logger.error("Ошибка запуска %s (backfill) за %s, тип %s", run_id, current_date, type(exc).__name__)
             raise
 
@@ -190,6 +192,10 @@ def build_parser(settings=None):
         dest="command",
         required=True,
     )
+
+    subparsers.add_parser("doctor", help="Проверить настройки без сети")
+    bot_parser = subparsers.add_parser("bot", help="Запустить бота в терминале")
+    bot_parser.add_argument("--mode", choices=["preview", "demo", "live"], default="preview")
 
     report_parser = subparsers.add_parser(
         "report",
@@ -267,11 +273,47 @@ def build_parser(settings=None):
     return parser
 
 
+def doctor():
+    settings = load_settings()
+    bot_ready = find_spec("prime.bot_local") is not None
+    print("Локальная проверка без запросов к базе и Telegram")
+    print("Схема", settings.db_schema, "· UTC")
+    print("Учебные даты", settings.replay_start, "—", settings.replay_end)
+    print("Порог", settings.alert_multiplier, "· недель", settings.alert_weeks)
+    print("База курса", "строка задана" if connection_string(settings) else "нужен PRIME_DSN или PRIME_COURSE_ENV")
+    print("Модуль бота", "есть" if bot_ready else "ещё не установлен")
+    linked = settings.telegram_token and settings.telegram_chat_id
+    print("Привязка в .env проекта", "задана" if linked else "нет")
+    print("SQLite", settings.state_db.resolve())
+    print("Журнал", settings.log_path.resolve())
+    logger.info("Выполнена локальная проверка настроек")
+
+
 def main():
+    try:
+        run_command()
+    except KeyboardInterrupt:
+        print("Работа остановлена.")
+    except Exception as exc:
+        logger.error("Ошибка команды (%s)", type(exc).__name__)
+        raise SystemExit(safe_error(exc)) from None
+
+
+def run_command():
     parser = build_parser()
     args = parser.parse_args()
     setup_logging()
 
+    if args.command == "doctor":
+        doctor()
+        return
+    if args.command == "bot":
+        if find_spec("prime.bot_local") is None:
+            parser.error("Сначала добавьте модуль Telegram-бота в src/prime.")
+        from .bot_local import start
+        os.environ["PRIME_MODE"] = args.mode
+        start()
+        return
     if args.command == "analytics":
         try:
             if args.live:
@@ -287,9 +329,10 @@ def main():
             if args.save:
                 save_business_report(result)
                 logger.info("Business report saved date=%s", args.date)
+            result.pop("_inputs", None)
             print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            parser.error(f"Ошибка входных данных бизнес-отчёта: {exc}")
+            parser.error(f"Ошибка входных данных бизнес-отчёта: {safe_error(exc)}")
         return
 
     if args.command == "factor":
@@ -302,7 +345,7 @@ def main():
                 logger.info("Factor analysis saved date=%s status=%s", args.date, result["status"])
             print(json.dumps(result, ensure_ascii=False, indent=2))
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            parser.error(f"Ошибка входных данных факторного анализа: {exc}")
+            parser.error(f"Ошибка входных данных факторного анализа: {safe_error(exc)}")
         return
 
     if args.command == "report":
